@@ -472,12 +472,12 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     record_cmd->add_option("--step", decision_args->step, "Step id");
 
     auto check_args = std::make_shared<CheckArgs>();
-    auto* check_cmd = app.add_subcommand("check", "Check .sele consistency");
-    add_global_opts(check_cmd, global);
-    check_cmd->add_option("--plan", check_args->plan, "Plan id");
-    check_cmd->callback([&global, &exit_code, check_args]() {
-        const auto ctx = make_context(global);
-        try {
+    auto* check_cmd = cli::add_command(
+        app, global, exit_code, "check", "Check .sele consistency",
+        [check_args](Context& context) {
+            const auto ctx = &context;
+            int exit_code = 0;
+            try {
             std::vector<std::string> problems;
             const auto plans = core::store::load_plans(ctx->paths);
             const auto lines = core::store::load_lines(ctx->paths);
@@ -660,12 +660,14 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 for (const auto& problem : problems) message += "\n  " + problem;
                 fail(*ctx, exit_code, exit_codes::LINT_FAILED, message,
                      "Run sele status, sele task list, or sele log to inspect");
-                return;
+                return exit_code;
             }
             ctx->out.print_both(util::color::success("check passed"),
                                 {{"command", "check"}, {"ok", true}, {"problems", problems}});
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
         }
-    });
+            return exit_code;
+        });
+    check_cmd->add_option("--plan", check_args->plan, "Plan id");
 }

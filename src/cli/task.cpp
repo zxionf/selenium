@@ -446,51 +446,43 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto start_args = std::make_shared<SelectArgs>();
-    auto* start_cmd = task->add_subcommand("start", "Start a task (auto-pauses the current one)");
-    add_global_opts(start_cmd, global);
-    start_cmd->add_option("id", start_args->id,
-                          "Task id (use --next to pick the first ready task)");
-    start_cmd->add_flag("--next", start_args->next, "Start the first ready task");
-    start_cmd->add_option("--plan", start_args->plan, "Plan id");
-    start_cmd->add_option("--line", start_args->line, "Line id");
-    start_cmd->add_option("--reason", start_args->reason, "Decision reason")
-        ->default_val("start task");
-    start_cmd->callback([&global, &exit_code, start_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (start_args->next) {
-            if (!start_args->id.empty()) {
-                fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                     "Pass either <id> or --next, not both");
-                return;
-            }
-            auto ready = ready_tasks(*ctx);
-            if (!start_args->plan.empty() || !start_args->line.empty()) {
-                std::vector<core::model::Task> filtered;
-                for (auto& candidate : ready) {
-                    if (!start_args->plan.empty() && candidate.plan != start_args->plan) continue;
-                    if (!start_args->line.empty() && candidate.line != start_args->line) continue;
-                    filtered.push_back(candidate);
+    auto* start_cmd = cli::add_command(
+        *task, global, exit_code, "start", "Start a task (auto-pauses the current one)",
+        [start_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (start_args->next) {
+                if (!start_args->id.empty()) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR,
+                         "Pass either <id> or --next, not both");
+                    return code;
                 }
-                ready = std::move(filtered);
+                auto ready = ready_tasks(ctx);
+                if (!start_args->plan.empty() || !start_args->line.empty()) {
+                    std::vector<core::model::Task> filtered;
+                    for (auto& candidate : ready) {
+                        if (!start_args->plan.empty() && candidate.plan != start_args->plan) continue;
+                        if (!start_args->line.empty() && candidate.line != start_args->line) continue;
+                        filtered.push_back(candidate);
+                    }
+                    ready = std::move(filtered);
+                }
+                if (ready.empty()) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR, "No ready task",
+                         "Run sele next --resume, or sele status");
+                    return code;
+                }
+                item = ready.front();
+            } else if (start_args->id.empty()) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Task id is required",
+                     "Pass <id>, or use --next");
+                return code;
+            } else if (!find_task(ctx, code, start_args->id, start_args->plan,
+                                  start_args->line, item)) {
+                return code;
             }
-            if (ready.empty()) {
-                fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "No ready task",
-                     "Run sele next --resume, or sele status");
-                return;
-            }
-            item = ready.front();
-        } else if (start_args->id.empty()) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Task id is required",
-                 "Pass <id>, or use --next");
-            return;
-        } else if (!find_task(*ctx, exit_code, start_args->id, start_args->plan,
-                              start_args->line, item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
 
-        try {
             for (const auto& dep : item.depends) {
                 if (dep.value("type", "") != "task") continue;
                 const std::string dep_uid = dep.value("uid", "");
@@ -498,7 +490,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 const std::string dep_plan = dep.value("plan", item.plan);
                 const std::string dep_line = dep.value("line", item.line);
                 std::vector<core::model::Task> matches;
-                for (const auto& candidate : core::store::load_tasks(ctx->paths)) {
+                for (const auto& candidate : core::store::load_tasks(ctx.paths)) {
                     const bool by_uid = !dep_uid.empty() && candidate.uid == dep_uid;
                     const bool by_name = dep_uid.empty() && candidate.id == dep_id &&
                                          candidate.plan == dep_plan &&
@@ -507,55 +499,54 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 }
                 if (matches.empty() || (matches.front().status != core::status::kDone &&
                                         matches.front().status != core::status::kArchived)) {
-                    fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
                          "Dependency " + dep_id + " is not done");
-                    return;
+                    return code;
                 }
             }
 
-            for (auto& candidate : core::store::load_tasks(ctx->paths)) {
+            for (auto& candidate : core::store::load_tasks(ctx.paths)) {
                 if (candidate.uid == item.uid || candidate.status != core::status::kInProgress)
                     continue;
                 if (!core::state::task_transition(candidate.status, core::status::kPaused)) continue;
                 candidate.status = core::status::kPaused;
-                candidate.pause_context = {{"at", core::model::now_utc()},
+                candidate.pause_context = {{ "at", core::model::now_utc()},
                                            {"reason", "switched to " + item.id},
                                            {"current_step", candidate.current_step.empty()
                                                                 ? nlohmann::json(nullptr)
                                                                 : nlohmann::json(candidate.current_step)},
                                            {"resume_hint", ""},
-                                           {"git_snapshot", git_snapshot(ctx->paths)}};
-                core::store::save_task(ctx->paths, candidate);
-                append_event(ctx->paths, "agent", "task.pause", task_entity(candidate),
+                                           {"git_snapshot", git_snapshot(ctx.paths)}};
+                core::store::save_task(ctx.paths, candidate);
+                append_event(ctx.paths, "agent", "task.pause", task_entity(candidate),
                              core::status::kInProgress, core::status::kPaused,
                              "auto pause on switch");
             }
-            for (auto& candidate : core::store::load_tasks(ctx->paths)) {
+            for (auto& candidate : core::store::load_tasks(ctx.paths)) {
                 if (candidate.uid == item.uid) continue;
                 if (candidate.status != core::status::kPaused) continue;
                 ++candidate.skipped_count;
-                core::store::save_task(ctx->paths, candidate);
-                append_event(ctx->paths, "agent", "task.skip", task_entity(candidate), nullptr,
+                core::store::save_task(ctx.paths, candidate);
+                append_event(ctx.paths, "agent", "task.skip", task_entity(candidate), nullptr,
                              candidate.skipped_count, "skipped by start " + item.id);
             }
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
 
-        item.status = core::status::kInProgress;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.start", task_entity(item),
-                         core::status::kTodo,
-                         item.status, start_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Started " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele step add " + item.id + " \"<title>\"", "sele step start " + item.id});
-    });
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.start", task_entity(item),
+                         core::status::kTodo, item.status, start_args->reason);
+            succeed(ctx, "Started " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele step add " + item.id + " \"<title>\"",
+                     "sele step start " + item.id});
+            return 0;
+        });
+    start_cmd->add_option("id", start_args->id,
+                          "Task id (use --next to pick the first ready task)");
+    start_cmd->add_flag("--next", start_args->next, "Start the first ready task");
+    start_cmd->add_option("--plan", start_args->plan, "Plan id");
+    start_cmd->add_option("--line", start_args->line, "Line id");
+    start_cmd->add_option("--reason", start_args->reason, "Decision reason")
+        ->default_val("start task");
 
     auto pause_args = std::make_shared<PauseArgs>();
     auto* pause_cmd = cli::add_command(

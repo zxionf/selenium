@@ -119,8 +119,58 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     line->footer("Examples:\n  sele line new auth --plan demo --goal \"g\" --modules core\n  sele line switch auth\n  sele line done auth --plan demo");
 
     auto new_args = std::make_shared<NewArgs>();
-    auto* new_cmd = line->add_subcommand("new", "Create a line inside an active plan");
-    add_global_opts(new_cmd, global);
+    auto* new_cmd = cli::add_command(
+        *line, global, exit_code, "new", "Create a line inside an active plan",
+        [new_args](Context& ctx) {
+            int code = 0;
+            if (!core::id::valid_name(new_args->id)) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Invalid line id: " + new_args->id);
+                return code;
+            }
+            core::model::Plan plan;
+            if (!load_plan(ctx, code, new_args->plan, plan)) return code;
+            if (plan.status != core::status::kActive) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Plan " + plan.id + " is " + plan.status + ", expected active");
+                return code;
+            }
+            if (core::fsys::exists(core::store::line_path(ctx.paths, plan.id, new_args->id))) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Line already exists: " + new_args->id);
+                return code;
+            }
+
+            core::model::Line result;
+            result.id = new_args->id;
+            result.plan = plan.id;
+            result.goal = new_args->goal;
+            result.status = core::status::kActive;
+            result.created_at = core::model::now_utc();
+            result.modules = new_args->modules;
+            int index = 0;
+            for (const auto& desc : new_args->acceptance) {
+                core::model::Acceptance item;
+                item.id = "A" + std::to_string(++index);
+                item.desc = desc;
+                result.acceptance.push_back(item);
+            }
+
+            bool found = false;
+            for (const auto& ref : plan.lines) {
+                if (ref.id == result.id) found = true;
+            }
+            if (!found) plan.lines.push_back(core::model::LineRef{result.id});
+
+            core::store::save_line(ctx.paths, result);
+            core::store::save_plan(ctx.paths, plan);
+            append_event(ctx.paths, new_args->actor, "line.new", line_entity(result), nullptr,
+                         result.status, "create line");
+            succeed(ctx, "Created line " + result.plan + "." + result.id,
+                    {{"plan", plan.id}, {"line", result.id}, {"status", result.status}},
+                    {"sele line switch " + result.plan + "." + result.id,
+                     "sele task add \"<title>\""});
+            return 0;
+        });
     new_cmd->add_option("id", new_args->id, "Line id")->required();
     new_cmd->add_option("--plan", new_args->plan, "Parent plan id")->required();
     new_cmd->add_option("--goal", new_args->goal, "Line goal")->required();
@@ -131,86 +181,27 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         ->delimiter(',');
     new_cmd->add_option("--actor", new_args->actor, "Actor recorded in the event log")
         ->default_val("agent");
-    new_cmd->callback([&global, &exit_code, new_args]() {
-        const auto ctx = make_context(global);
-        if (!core::id::valid_name(new_args->id)) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Invalid line id: " + new_args->id);
-            return;
-        }
-        core::model::Plan plan;
-        if (!load_plan(*ctx, exit_code, new_args->plan, plan)) return;
-        if (plan.status != core::status::kActive) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Plan " + plan.id + " is " + plan.status + ", expected active");
-            return;
-        }
-        if (core::fsys::exists(core::store::line_path(ctx->paths, plan.id, new_args->id))) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Line already exists: " + new_args->id);
-            return;
-        }
-
-        core::model::Line result;
-        result.id = new_args->id;
-        result.plan = plan.id;
-        result.goal = new_args->goal;
-        result.status = core::status::kActive;
-        result.created_at = core::model::now_utc();
-        result.modules = new_args->modules;
-        int index = 0;
-        for (const auto& desc : new_args->acceptance) {
-            core::model::Acceptance item;
-            item.id = "A" + std::to_string(++index);
-            item.desc = desc;
-            result.acceptance.push_back(item);
-        }
-
-        bool found = false;
-        for (const auto& ref : plan.lines) {
-            if (ref.id == result.id) found = true;
-        }
-        if (!found) plan.lines.push_back(core::model::LineRef{result.id});
-
-        try {
-            core::store::save_line(ctx->paths, result);
-            core::store::save_plan(ctx->paths, plan);
-            append_event(ctx->paths, new_args->actor, "line.new", line_entity(result), nullptr,
-                         result.status, "create line");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Created line " + result.plan + "." + result.id,
-                {{"plan", plan.id}, {"line", result.id}, {"status", result.status}},
-                {"sele line switch " + result.plan + "." + result.id,
-                 "sele task add \"<title>\""});
-    });
 
     auto activate_args = std::make_shared<ActivateArgs>();
-    auto* activate_cmd = line->add_subcommand("activate", "Activate a draft line");
-    add_global_opts(activate_cmd, global);
+    auto* activate_cmd = cli::add_command(
+        *line, global, exit_code, "activate", "Activate a draft line",
+        [activate_args](Context& ctx) {
+            int code = 0;
+            core::model::Line item;
+            if (!load_line(ctx, code, activate_args->plan, activate_args->id, item)) return code;
+            if (!transition_line(ctx, code, item, core::status::kActive)) return code;
+            item.status = core::status::kActive;
+            core::store::save_line(ctx.paths, item);
+            append_event(ctx.paths, "human", "line.activate", line_entity(item),
+                         core::status::kDraft, item.status, activate_args->reason);
+            succeed(ctx, "Activated line " + item.plan + "." + item.id,
+                    {{"line", item.id}, {"status", item.status}},
+                    {"sele task add \"<title>\""});
+            return 0;
+        });
     activate_cmd->add_option("id", activate_args->id, "Line id")->required();
     activate_cmd->add_option("--plan", activate_args->plan, "Plan id (defaults to context)");
     activate_cmd->add_option("--reason", activate_args->reason, "Decision reason");
-    activate_cmd->callback([&global, &exit_code, activate_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, activate_args->plan, activate_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, core::status::kActive)) return;
-        item.status = core::status::kActive;
-        try {
-            core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.activate", line_entity(item),
-                         core::status::kDraft,
-                         item.status, activate_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Activated line " + item.plan + "." + item.id,
-                {{"line", item.id}, {"status", item.status}},
-                {"sele task add \"<title>\""});
-    });
 
     auto switch_args = std::make_shared<SwitchArgs>();
     auto* switch_cmd = cli::add_command(
@@ -290,126 +281,102 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     status_cmd->add_option("--plan", status_args->plan, "Plan id (defaults to context)");
 
     auto done_args = std::make_shared<DoneArgs>();
-    auto* done_cmd = line->add_subcommand("done", "Mark an active line done");
-    add_global_opts(done_cmd, global);
+    auto* done_cmd = cli::add_command(
+        *line, global, exit_code, "done", "Mark an active line done",
+        [done_args](Context& ctx) {
+            int code = 0;
+            core::model::Line item;
+            if (!load_line(ctx, code, done_args->plan, done_args->id, item)) return code;
+            if (!transition_line(ctx, code, item, core::status::kDone)) return code;
+            for (const auto& task : core::store::load_tasks(ctx.paths)) {
+                if (task.plan != item.plan || task.line != item.id) continue;
+                if (task.status != core::status::kDone &&
+                    task.status != core::status::kArchived) {
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
+                         "Task " + task.id + " is still " + task.status);
+                    return code;
+                }
+            }
+            for (const auto& acceptance : item.acceptance) {
+                if (acceptance.status != "pass") {
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
+                         "Acceptance " + acceptance.id + " is " + acceptance.status);
+                    return code;
+                }
+            }
+            item.status = core::status::kDone;
+            core::store::save_line(ctx.paths, item);
+            append_event(ctx.paths, "human", "line.done", line_entity(item),
+                         core::status::kActive, item.status, done_args->reason);
+            succeed(ctx, "Closed line " + item.plan + "." + item.id,
+                    {{"line", item.id}, {"status", item.status}},
+                    {"sele plan done " + item.plan});
+            return 0;
+        });
     done_cmd->add_option("id", done_args->id, "Line id")->required();
     done_cmd->add_option("--plan", done_args->plan, "Plan id (defaults to context)");
     done_cmd->add_option("--reason", done_args->reason, "Decision reason");
-    done_cmd->callback([&global, &exit_code, done_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, done_args->plan, done_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, core::status::kDone)) return;
-        try {
-            for (const auto& task : core::store::load_tasks(ctx->paths)) {
-                if (task.plan != item.plan || task.line != item.id) continue;
-                if (task.status != core::status::kDone && task.status != core::status::kArchived) {
-                    fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                         "Task " + task.id + " is still " + task.status);
-                    return;
-                }
-            }
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        for (const auto& acceptance : item.acceptance) {
-            if (acceptance.status != "pass") {
-                fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                     "Acceptance " + acceptance.id + " is " + acceptance.status);
-                return;
-            }
-        }
-        item.status = core::status::kDone;
-        try {
-            core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.done", line_entity(item),
-                         core::status::kActive,
-                         item.status, done_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Closed line " + item.plan + "." + item.id,
-                {{"line", item.id}, {"status", item.status}},
-                {"sele plan done " + item.plan});
-    });
 
     auto block_args = std::make_shared<BlockArgs>();
-    auto* block_cmd = line->add_subcommand("block", "Block a line");
-    add_global_opts(block_cmd, global);
+    auto* block_cmd = cli::add_command(
+        *line, global, exit_code, "block", "Block a line",
+        [block_args](Context& ctx) {
+            int code = 0;
+            core::model::Line item;
+            if (!load_line(ctx, code, block_args->plan, block_args->id, item)) return code;
+            if (!transition_line(ctx, code, item, core::status::kBlocked)) return code;
+            item.status = core::status::kBlocked;
+            core::store::save_line(ctx.paths, item);
+            append_event(ctx.paths, "human", "line.block", line_entity(item),
+                         core::status::kActive, item.status, block_args->reason);
+            succeed(ctx, "Blocked line " + item.plan + "." + item.id,
+                    {{"line", item.id}, {"status", item.status}},
+                    {"sele line unblock " + item.id});
+            return 0;
+        });
     block_cmd->add_option("id", block_args->id, "Line id")->required();
     block_cmd->add_option("--plan", block_args->plan, "Plan id (defaults to context)");
     block_cmd->add_option("--reason", block_args->reason, "Block reason")->required();
-    block_cmd->callback([&global, &exit_code, block_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, block_args->plan, block_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, core::status::kBlocked)) return;
-        item.status = core::status::kBlocked;
-        try {
-            core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.block", line_entity(item),
-                         core::status::kActive,
-                         item.status, block_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Blocked line " + item.plan + "." + item.id,
-                {{"line", item.id}, {"status", item.status}},
-                {"sele line unblock " + item.id});
-    });
 
     auto unblock_args = std::make_shared<SwitchArgs>();
-    auto* unblock_cmd = line->add_subcommand("unblock", "Unblock a line");
-    add_global_opts(unblock_cmd, global);
+    auto* unblock_cmd = cli::add_command(
+        *line, global, exit_code, "unblock", "Unblock a line",
+        [unblock_args](Context& ctx) {
+            int code = 0;
+            core::model::Line item;
+            if (!load_line(ctx, code, unblock_args->plan, unblock_args->id, item)) return code;
+            if (!transition_line(ctx, code, item, core::status::kActive)) return code;
+            item.status = core::status::kActive;
+            core::store::save_line(ctx.paths, item);
+            append_event(ctx.paths, "human", "line.unblock", line_entity(item),
+                         core::status::kBlocked, item.status, "unblock");
+            succeed(ctx, "Unblocked line " + item.plan + "." + item.id,
+                    {{"line", item.id}, {"status", item.status}},
+                    {"sele line status " + item.id});
+            return 0;
+        });
     unblock_cmd->add_option("id", unblock_args->id, "Line id")->required();
     unblock_cmd->add_option("--plan", unblock_args->plan, "Plan id (defaults to context)");
-    unblock_cmd->callback([&global, &exit_code, unblock_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, unblock_args->plan, unblock_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, core::status::kActive)) return;
-        item.status = core::status::kActive;
-        try {
-            core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.unblock", line_entity(item),
-                         core::status::kBlocked,
-                         item.status, "unblock");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Unblocked line " + item.plan + "." + item.id,
-                {{"line", item.id}, {"status", item.status}},
-                {"sele line status " + item.id});
-    });
 
     auto abandon_args = std::make_shared<AbandonArgs>();
-    auto* abandon_cmd = line->add_subcommand("abandon", "Abandon a line");
-    add_global_opts(abandon_cmd, global);
+    auto* abandon_cmd = cli::add_command(
+        *line, global, exit_code, "abandon", "Abandon a line",
+        [abandon_args](Context& ctx) {
+            int code = 0;
+            core::model::Line item;
+            if (!load_line(ctx, code, abandon_args->plan, abandon_args->id, item)) return code;
+            if (!transition_line(ctx, code, item, core::status::kAbandoned)) return code;
+            item.status = core::status::kAbandoned;
+            core::store::save_line(ctx.paths, item);
+            append_event(ctx.paths, "human", "line.abandon", line_entity(item),
+                         core::status::kActive, item.status, abandon_args->reason);
+            succeed(ctx, "Abandoned line " + item.plan + "." + item.id,
+                    {{"line", item.id}, {"status", item.status}});
+            return 0;
+        });
     abandon_cmd->add_option("id", abandon_args->id, "Line id")->required();
     abandon_cmd->add_option("--plan", abandon_args->plan, "Plan id (defaults to context)");
     abandon_cmd->add_option("--reason", abandon_args->reason, "Abandon reason")->required();
-    abandon_cmd->callback([&global, &exit_code, abandon_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, abandon_args->plan, abandon_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, core::status::kAbandoned)) return;
-        item.status = core::status::kAbandoned;
-        try {
-            core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.abandon", line_entity(item),
-                         core::status::kActive,
-                         item.status, abandon_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Abandoned line " + item.plan + "." + item.id,
-                {{"line", item.id}, {"status", item.status}});
-    });
 
     auto list_args = std::make_shared<ListArgs>();
     auto* list_cmd = cli::add_command(
@@ -443,65 +410,54 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     list_cmd->add_option("--status", list_args->status, "Filter by status");
 
     auto verify_args = std::make_shared<VerifyArgs>();
-    auto* verify_cmd = line->add_subcommand("verify", "Verify a line acceptance point");
-    add_global_opts(verify_cmd, global);
+    auto* verify_cmd = cli::add_command(
+        *line, global, exit_code, "verify", "Verify a line acceptance point",
+        [verify_args](Context& ctx) {
+            int code = 0;
+            core::model::Line item;
+            if (!load_line(ctx, code, verify_args->plan, verify_args->id, item)) return code;
+            bool found = false;
+            for (auto& acceptance : item.acceptance) {
+                if (acceptance.id != verify_args->acceptance) continue;
+                acceptance.status = "pass";
+                acceptance.verified_by = verify_args->by;
+                acceptance.verified_at = core::model::now_utc();
+                found = true;
+                break;
+            }
+            if (!found) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Acceptance not found: " + verify_args->acceptance);
+                return code;
+            }
+            core::store::save_line(ctx.paths, item);
+            append_event(ctx.paths, verify_args->by, "line.verify", line_entity(item),
+                         "unverified", "pass", verify_args->acceptance);
+            succeed(ctx, "Verified " + verify_args->acceptance + " on line " + item.id,
+                    {{"line", item.id},
+                     {"acceptance", verify_args->acceptance},
+                     {"status", "pass"}},
+                    {"sele line done " + item.id});
+            return 0;
+        });
     verify_cmd->add_option("id", verify_args->id, "Line id")->required();
     verify_cmd->add_option("--plan", verify_args->plan, "Plan id (defaults to context)");
     verify_cmd->add_option("acceptance", verify_args->acceptance, "Acceptance id")->required();
     verify_cmd->add_option("--by", verify_args->by, "Verifier identity")->default_val("human");
-    verify_cmd->callback([&global, &exit_code, verify_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, verify_args->plan, verify_args->id, item)) return;
-        bool found = false;
-        for (auto& acceptance : item.acceptance) {
-            if (acceptance.id != verify_args->acceptance) continue;
-            acceptance.status = "pass";
-            acceptance.verified_by = verify_args->by;
-            acceptance.verified_at = core::model::now_utc();
-            found = true;
-            break;
-        }
-        if (!found) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Acceptance not found: " + verify_args->acceptance);
-            return;
-        }
-        try {
-            core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, verify_args->by, "line.verify", line_entity(item),
-                         "unverified", "pass", verify_args->acceptance);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Verified " + verify_args->acceptance + " on line " + item.id,
-                {{"line", item.id},
-                 {"acceptance", verify_args->acceptance},
-                 {"status", "pass"}},
-                {"sele line done " + item.id});
-    });
 
     auto dep_add_args = std::make_shared<DepAddArgs>();
-    auto* dep_add_cmd = line->add_subcommand("dep-add", "Add a line dependency");
-    add_global_opts(dep_add_cmd, global);
-    dep_add_cmd->add_option("id", dep_add_args->id, "Line id")->required();
-    dep_add_cmd->add_option("--plan", dep_add_args->plan, "Plan id (defaults to context)");
-    dep_add_cmd->add_option("--type", dep_add_args->type, "Dependency type: line|task")
-        ->default_val("line")
-        ->check(CLI::IsMember({"line", "task"}));
-    dep_add_cmd->add_option("--target", dep_add_args->target, "Target line id")->required();
-    dep_add_cmd->callback([&global, &exit_code, dep_add_args]() {
-        const auto ctx = make_context(global);
-        if (dep_add_args->type != "line") {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Task dependencies are not implemented yet");
-            return;
-        }
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, dep_add_args->plan, dep_add_args->id, item)) return;
-        try {
-            std::vector<core::model::Line> lines = core::store::load_lines(ctx->paths);
+    auto* dep_add_cmd = cli::add_command(
+        *line, global, exit_code, "dep-add", "Add a line dependency",
+        [dep_add_args](Context& ctx) {
+            int code = 0;
+            if (dep_add_args->type != "line") {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Task dependencies are not implemented yet");
+                return code;
+            }
+            core::model::Line item;
+            if (!load_line(ctx, code, dep_add_args->plan, dep_add_args->id, item)) return code;
+            std::vector<core::model::Line> lines = core::store::load_lines(ctx.paths);
             bool target_exists = false;
             for (const auto& candidate : lines) {
                 if (candidate.plan == item.plan && candidate.id == dep_add_args->target) {
@@ -509,9 +465,9 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 }
             }
             if (!target_exists) {
-                fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
+                fail(ctx, code, exit_codes::USAGE_ERROR,
                      "Target line not found: " + dep_add_args->target);
-                return;
+                return code;
             }
 
             std::map<std::string, std::vector<std::string>> graph;
@@ -527,61 +483,63 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             edges.push_back(dep_add_args->target);
             std::set<std::string> seen;
             if (reaches(graph, dep_add_args->target, item.id, seen)) {
-                fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
                      "Dependency would create a cycle through " + dep_add_args->target);
-                return;
+                return code;
             }
 
             item.depends.push_back({{"type", "line"}, {"id", dep_add_args->target}});
-            core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.dep", line_entity(item), nullptr,
+            core::store::save_line(ctx.paths, item);
+            append_event(ctx.paths, "human", "line.dep", line_entity(item), nullptr,
                          item.depends, dep_add_args->target);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Added dependency " + dep_add_args->target + " to " + item.id,
-                {{"line", item.id}, {"depends", item.depends}},
-                {"sele line check"});
-    });
+            succeed(ctx, "Added dependency " + dep_add_args->target + " to " + item.id,
+                    {{"line", item.id}, {"depends", item.depends}},
+                    {"sele line check"});
+            return 0;
+        });
+    dep_add_cmd->add_option("id", dep_add_args->id, "Line id")->required();
+    dep_add_cmd->add_option("--plan", dep_add_args->plan, "Plan id (defaults to context)");
+    dep_add_cmd->add_option("--type", dep_add_args->type, "Dependency type: line|task")
+        ->default_val("line")
+        ->check(CLI::IsMember({"line", "task"}));
+    dep_add_cmd->add_option("--target", dep_add_args->target, "Target line id")->required();
 
     auto dep_remove_args = std::make_shared<DepRemoveArgs>();
-    auto* dep_remove_cmd = line->add_subcommand("dep-remove", "Remove a line dependency");
-    add_global_opts(dep_remove_cmd, global);
+    auto* dep_remove_cmd = cli::add_command(
+        *line, global, exit_code, "dep-remove", "Remove a line dependency",
+        [dep_remove_args](Context& ctx) {
+            int code = 0;
+            core::model::Line item;
+            if (!load_line(ctx, code, dep_remove_args->plan, dep_remove_args->id, item)) {
+                return code;
+            }
+            nlohmann::json kept = nlohmann::json::array();
+            bool removed = false;
+            for (const auto& dep : item.depends) {
+                if (dep.value("type", "") == "line" &&
+                    dep.value("id", "") == dep_remove_args->target) {
+                    removed = true;
+                    continue;
+                }
+                kept.push_back(dep);
+            }
+            if (!removed) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Dependency not found: " + dep_remove_args->target);
+                return code;
+            }
+            item.depends = kept;
+            core::store::save_line(ctx.paths, item);
+            append_event(ctx.paths, "human", "line.dep", line_entity(item), nullptr,
+                         item.depends, "remove " + dep_remove_args->target);
+            succeed(ctx, "Removed dependency " + dep_remove_args->target + " from " + item.id,
+                    {{"line", item.id}, {"depends", item.depends}},
+                    {"sele line check"});
+            return 0;
+        });
     dep_remove_cmd->add_option("id", dep_remove_args->id, "Line id")->required();
     dep_remove_cmd->add_option("--plan", dep_remove_args->plan, "Plan id (defaults to context)");
     dep_remove_cmd->add_option("--target", dep_remove_args->target, "Target line id")->required();
-    dep_remove_cmd->callback([&global, &exit_code, dep_remove_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, dep_remove_args->plan, dep_remove_args->id, item)) return;
-        nlohmann::json kept = nlohmann::json::array();
-        bool removed = false;
-        for (const auto& dep : item.depends) {
-            if (dep.value("type", "") == "line" && dep.value("id", "") == dep_remove_args->target) {
-                removed = true;
-                continue;
-            }
-            kept.push_back(dep);
-        }
-        if (!removed) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Dependency not found: " + dep_remove_args->target);
-            return;
-        }
-        item.depends = kept;
-        try {
-            core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.dep", line_entity(item), nullptr,
-                         item.depends, "remove " + dep_remove_args->target);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Removed dependency " + dep_remove_args->target + " from " + item.id,
-                {{"line", item.id}, {"depends", item.depends}},
-                {"sele line check"});
-    });
 
     auto check_args = std::make_shared<CheckArgs>();
     auto* check_cmd = cli::add_command(

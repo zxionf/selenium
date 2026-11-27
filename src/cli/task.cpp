@@ -723,117 +723,98 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto fail_args = std::make_shared<FailArgs>();
-    auto* fail_cmd = task->add_subcommand("fail", "Mark a task failed");
-    add_global_opts(fail_cmd, global);
+    auto* fail_cmd = cli::add_command(
+        *task, global, exit_code, "fail", "Mark a task failed",
+        [fail_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, fail_args->id, fail_args->plan, fail_args->line, item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kFailed)) return code;
+            item.status = core::status::kFailed;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.fail", task_entity(item),
+                         core::status::kInProgress, item.status, fail_args->reason);
+            succeed(ctx, "Failed " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task retry " + item.id});
+            return 0;
+        });
     fail_cmd->add_option("id", fail_args->id, "Task id")->required();
     fail_cmd->add_option("--plan", fail_args->plan, "Plan id");
     fail_cmd->add_option("--line", fail_args->line, "Line id");
     fail_cmd->add_option("--reason", fail_args->reason, "Failure reason")->required();
-    fail_cmd->callback([&global, &exit_code, fail_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, fail_args->id, fail_args->plan, fail_args->line, item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kFailed)) return;
-        item.status = core::status::kFailed;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.fail", task_entity(item),
-                         core::status::kInProgress,
-                         item.status, fail_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Failed " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele task retry " + item.id});
-    });
 
     auto retry_args = std::make_shared<SelectArgs>();
-    auto* retry_cmd = task->add_subcommand("retry", "Retry a failed task");
-    add_global_opts(retry_cmd, global);
+    auto* retry_cmd = cli::add_command(
+        *task, global, exit_code, "retry", "Retry a failed task",
+        [retry_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, retry_args->id, retry_args->plan, retry_args->line, item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.retry", task_entity(item),
+                         core::status::kFailed, item.status, "retry task");
+            succeed(ctx, "Retried " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task start " + item.id});
+            return 0;
+        });
     retry_cmd->add_option("id", retry_args->id, "Task id")->required();
     retry_cmd->add_option("--plan", retry_args->plan, "Plan id");
     retry_cmd->add_option("--line", retry_args->line, "Line id");
-    retry_cmd->callback([&global, &exit_code, retry_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, retry_args->id, retry_args->plan, retry_args->line, item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
-        item.status = core::status::kInProgress;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.retry", task_entity(item),
-                         core::status::kFailed,
-                         item.status, "retry task");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Retried " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele task start " + item.id});
-    });
 
     auto block_args = std::make_shared<FailArgs>();
-    auto* block_cmd = task->add_subcommand("block", "Block a task");
-    add_global_opts(block_cmd, global);
+    auto* block_cmd = cli::add_command(
+        *task, global, exit_code, "block", "Block a task",
+        [block_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, block_args->id, block_args->plan, block_args->line, item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kBlocked)) return code;
+            item.status = core::status::kBlocked;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.block", task_entity(item),
+                         core::status::kInProgress, item.status, block_args->reason);
+            succeed(ctx, "Blocked " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task unblock " + item.id});
+            return 0;
+        });
     block_cmd->add_option("id", block_args->id, "Task id")->required();
     block_cmd->add_option("--plan", block_args->plan, "Plan id");
     block_cmd->add_option("--line", block_args->line, "Line id");
     block_cmd->add_option("--reason", block_args->reason, "Block reason")->required();
-    block_cmd->callback([&global, &exit_code, block_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, block_args->id, block_args->plan, block_args->line, item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kBlocked)) return;
-        item.status = core::status::kBlocked;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.block", task_entity(item),
-                         core::status::kInProgress,
-                         item.status, block_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Blocked " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele task unblock " + item.id});
-    });
 
     auto unblock_args = std::make_shared<SelectArgs>();
-    auto* unblock_cmd = task->add_subcommand("unblock", "Unblock a task");
-    add_global_opts(unblock_cmd, global);
+    auto* unblock_cmd = cli::add_command(
+        *task, global, exit_code, "unblock", "Unblock a task",
+        [unblock_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, unblock_args->id, unblock_args->plan, unblock_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.unblock", task_entity(item),
+                         core::status::kBlocked, item.status, unblock_args->reason);
+            succeed(ctx, "Unblocked " + item.id,
+                    {{"task", item.id}, {"status", item.status}},
+                    {"sele task start " + item.id});
+            return 0;
+        });
     unblock_cmd->add_option("id", unblock_args->id, "Task id")->required();
     unblock_cmd->add_option("--plan", unblock_args->plan, "Plan id");
     unblock_cmd->add_option("--line", unblock_args->line, "Line id");
     unblock_cmd->add_option("--reason", unblock_args->reason, "Decision reason")
         ->default_val("unblock");
-    unblock_cmd->callback([&global, &exit_code, unblock_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, unblock_args->id, unblock_args->plan, unblock_args->line,
-                       item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
-        item.status = core::status::kInProgress;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.unblock", task_entity(item),
-                         core::status::kBlocked,
-                         item.status, unblock_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Unblocked " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele task start " + item.id});
-    });
 
     auto verify_args = std::make_shared<VerifyArgs>();
     auto* verify_cmd = task->add_subcommand("verify", "Verify a task acceptance point");

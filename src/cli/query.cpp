@@ -81,17 +81,12 @@ std::string compact_stamp() {
 
 void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto next_args = std::make_shared<NextArgs>();
-    auto* next_cmd = app.add_subcommand("next", "List ready tasks in topological order");
-    add_global_opts(next_cmd, global);
-    next_cmd->add_option("--plan", next_args->plan, "Filter by plan");
-    next_cmd->add_option("--line", next_args->line, "Filter by line");
-    next_cmd->add_flag("--resume", next_args->resume, "Put paused tasks first");
-    next_cmd->callback([&global, &exit_code, next_args]() {
-        const auto ctx = make_context(global);
-        try {
-            const auto plans = core::store::load_plans(ctx->paths);
-            const auto lines = core::store::load_lines(ctx->paths);
-            const auto tasks = core::store::load_tasks(ctx->paths);
+    auto* next_cmd = cli::add_command(
+        app, global, exit_code, "next", "List ready tasks in topological order",
+        [next_args](Context& ctx) {
+            const auto plans = core::store::load_plans(ctx.paths);
+            const auto lines = core::store::load_lines(ctx.paths);
+            const auto tasks = core::store::load_tasks(ctx.paths);
 
             std::vector<core::model::Task> ready;
             for (const auto& task : tasks) {
@@ -138,8 +133,8 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                     }
                 }
                 if (!saw_plan) {
-                    blocked.push_back(
-                        "no plan yet (run sele plan new <id> --goal <g> --acceptance <a> --lines <l>)");
+                    blocked.push_back("no plan yet (run sele plan new <id> --goal <g> "
+                                      "--acceptance <a> --lines <l>)");
                 }
                 for (const auto& line : lines) {
                     if (!next_args->plan.empty() && line.plan != next_args->plan) continue;
@@ -210,27 +205,25 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 for (const auto& reason : blocked) text << "\n  " << reason;
             }
             nlohmann::json result = {{"command", "next"}, {"items", items}, {"blocked", blocked}};
-            result["current"] = current.empty() ? nlohmann::json(nullptr) : nlohmann::json(current);
-            ctx->out.print_both(text.str(), result);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            result["current"] =
+                current.empty() ? nlohmann::json(nullptr) : nlohmann::json(current);
+            ctx.out.print_both(text.str(), result);
+            return 0;
+        });
+    next_cmd->add_option("--plan", next_args->plan, "Filter by plan");
+    next_cmd->add_option("--line", next_args->line, "Filter by line");
+    next_cmd->add_flag("--resume", next_args->resume, "Put paused tasks first");
 
     auto status_args = std::make_shared<StatusArgs>();
-    auto* status_cmd = app.add_subcommand("status", "Show current state");
-    add_global_opts(status_cmd, global);
-    status_cmd->add_option("--plan", status_args->plan, "Plan id (defaults to context)");
-    status_cmd->add_flag("--with-git", status_args->with_git, "Include git HEAD/branch/dirty");
-    status_cmd->callback([&global, &exit_code, status_args]() {
-        const auto ctx = make_context(global);
-        try {
+    auto* status_cmd = cli::add_command(
+        app, global, exit_code, "status", "Show current state",
+        [status_args](Context& ctx) {
             std::string plan_id = status_args->plan;
-            if (plan_id.empty()) plan_id = context_plan(ctx->paths);
+            if (plan_id.empty()) plan_id = context_plan(ctx.paths);
 
-            const auto plans = core::store::load_plans(ctx->paths);
-            const auto lines = core::store::load_lines(ctx->paths);
-            const auto tasks = core::store::load_tasks(ctx->paths);
+            const auto plans = core::store::load_plans(ctx.paths);
+            const auto lines = core::store::load_lines(ctx.paths);
+            const auto tasks = core::store::load_tasks(ctx.paths);
 
             nlohmann::json plan_items = nlohmann::json::array();
             nlohmann::json line_items = nlohmann::json::array();
@@ -251,7 +244,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 if (task.status == core::status::kInProgress) current = task.id;
             }
 
-            const auto config = core::config::load(ctx->paths);
+            const auto config = core::config::load(ctx.paths);
             nlohmann::json warnings = nlohmann::json::array();
             for (const auto& task : tasks) {
                 if (!plan_id.empty() && task.plan != plan_id) continue;
@@ -281,17 +274,18 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 text << " " << util::color::status(item.key()) << "="
                      << item.value().get<int>();
             }
-            text << "\nCurrent: " << (current.empty() ? std::string("<none>") : util::color::id(current));
+            text << "\nCurrent: "
+                 << (current.empty() ? std::string("<none>") : util::color::id(current));
             for (const auto& warning : warnings) {
                 text << "\n" << util::color::warn("Warning:") << " "
                      << warning.get<std::string>();
             }
 
             nlohmann::json git = nlohmann::json::object();
-            if (status_args->with_git && core::git::present(ctx->paths.root)) {
-                git = {{"head", core::git::head(ctx->paths)},
-                       {"branch", core::git::branch(ctx->paths)}};
-                const auto status = core::git::run(ctx->paths.root, {"status", "--porcelain"});
+            if (status_args->with_git && core::git::present(ctx.paths.root)) {
+                git = {{"head", core::git::head(ctx.paths)},
+                       {"branch", core::git::branch(ctx.paths)}};
+                const auto status = core::git::run(ctx.paths.root, {"status", "--porcelain"});
                 git["dirty"] = !status.output.empty();
                 text << "\nGit: " << git["branch"].get<std::string>() << " "
                      << git["head"].get<std::string>()
@@ -308,11 +302,11 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                      {"git", git}};
             result["current"] =
                 current.empty() ? nlohmann::json(nullptr) : nlohmann::json(current);
-            ctx->out.print_both(text.str(), result);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            ctx.out.print_both(text.str(), result);
+            return 0;
+        });
+    status_cmd->add_option("--plan", status_args->plan, "Plan id (defaults to context)");
+    status_cmd->add_flag("--with-git", status_args->with_git, "Include git HEAD/branch/dirty");
 
     auto tree_args = std::make_shared<TreeArgs>();
     auto* tree_cmd = app.add_subcommand("tree", "Show the plan/line/task/step tree");

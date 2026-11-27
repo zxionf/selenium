@@ -2,6 +2,7 @@
 
 #include "cli/commands.hpp"
 #include "cli/refs.hpp"
+#include "cli/spec.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/id.hpp"
@@ -195,14 +196,11 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto list_args = std::make_shared<ListArgs>();
-    auto* list_cmd = plan->add_subcommand("list", "List plans");
-    add_global_opts(list_cmd, global);
-    list_cmd->add_option("--status", list_args->status, "Filter by status");
-    list_cmd->callback([&global, &exit_code, list_args]() {
-        const auto ctx = make_context(global);
-        try {
+    auto* list_cmd = cli::add_command(
+        *plan, global, exit_code, "list", "List plans",
+        [list_args](Context& ctx) {
             nlohmann::json items = nlohmann::json::array();
-            for (const auto& item : core::store::load_plans(ctx->paths)) {
+            for (const auto& item : core::store::load_plans(ctx.paths)) {
                 if (!list_args->status.empty() && item.status != list_args->status) continue;
                 items.push_back({{"id", item.id},
                                  {"status", item.status},
@@ -221,132 +219,115 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                      << item["goal"].get<std::string>() << "  (" << item["lines"].get<int>()
                      << " lines)";
             }
-            ctx->out.print_both(text.str(), {{"command", "plan.list"}, {"items", items}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            ctx.out.print_both(text.str(), {{"command", "plan.list"}, {"items", items}});
+            return 0;
+        });
+    list_cmd->add_option("--status", list_args->status, "Filter by status");
 
     auto show_args = std::make_shared<ShowArgs>();
-    auto* show_cmd = plan->add_subcommand("show", "Show a plan");
-    add_global_opts(show_cmd, global);
+    auto* show_cmd = cli::add_command(
+        *plan, global, exit_code, "show", "Show a plan",
+        [show_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, show_args->id, item)) return code;
+            ctx.out.print_both("Plan " + item.id + " [" + item.status + "] " + item.goal,
+                               core::model::to_json(item));
+            return 0;
+        });
     show_cmd->add_option("id", show_args->id, "Plan id")->required();
-    show_cmd->callback([&global, &exit_code, show_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, show_args->id, item)) return;
-        ctx->out.print_both("Plan " + item.id + " [" + item.status + "] " + item.goal,
-                            core::model::to_json(item));
-    });
 
     auto switch_args = std::make_shared<SwitchArgs>();
-    auto* switch_cmd = plan->add_subcommand("switch", "Set the current plan context");
-    add_global_opts(switch_cmd, global);
-    switch_cmd->add_option("id", switch_args->id, "Plan id")->required();
-    switch_cmd->callback([&global, &exit_code, switch_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, switch_args->id, item)) return;
-        nlohmann::json context = nlohmann::json::object();
-        if (core::fsys::exists(ctx->paths.context)) {
-            try {
-                context = nlohmann::json::parse(core::fsys::read_file(ctx->paths.context));
-            } catch (...) {
-                context = nlohmann::json::object();
+    auto* switch_cmd = cli::add_command(
+        *plan, global, exit_code, "switch", "Set the current plan context",
+        [switch_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, switch_args->id, item)) return code;
+            nlohmann::json context = nlohmann::json::object();
+            if (core::fsys::exists(ctx.paths.context)) {
+                try {
+                    context = nlohmann::json::parse(core::fsys::read_file(ctx.paths.context));
+                } catch (...) {
+                    context = nlohmann::json::object();
+                }
             }
-        }
-        context["plan"] = item.id;
-        context.erase("line");
-        try {
-            core::fsys::write_atomic(ctx->paths.context, context.dump(2) + "\n");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Switched to plan " + item.id, {{"plan", item.id}},
-                {"sele line switch <line>"});
-    });
+            context["plan"] = item.id;
+            context.erase("line");
+            core::fsys::write_atomic(ctx.paths.context, context.dump(2) + "\n");
+            succeed(ctx, "Switched to plan " + item.id, {{"plan", item.id}},
+                    {"sele line switch <line>"});
+            return 0;
+        });
+    switch_cmd->add_option("id", switch_args->id, "Plan id")->required();
 
     auto submit_args = std::make_shared<SubmitArgs>();
-    auto* submit_cmd = plan->add_subcommand("submit", "Submit a draft plan for approval");
-    add_global_opts(submit_cmd, global);
+    auto* submit_cmd = cli::add_command(
+        *plan, global, exit_code, "submit", "Submit a draft plan for approval",
+        [submit_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, submit_args->id, item)) return code;
+            if (item.lines.empty()) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Plan must declare at least one line before submit");
+                return code;
+            }
+            if (!transition_plan(ctx, code, item, core::status::kPendingApproval)) return code;
+            item.status = core::status::kPendingApproval;
+            core::store::save_plan(ctx.paths, item);
+            append_event(ctx.paths, "agent", "plan.submit", plan_entity(item),
+                         core::status::kDraft, item.status, submit_args->reason);
+            succeed(ctx, "Submitted plan " + item.id,
+                    {{"plan", item.id}, {"status", item.status}},
+                    {"sele plan approve " + item.id + " --by human:<name>"});
+            return 0;
+        });
     submit_cmd->add_option("id", submit_args->id, "Plan id")->required();
     submit_cmd->add_option("--reason", submit_args->reason, "Decision reason");
-    submit_cmd->callback([&global, &exit_code, submit_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, submit_args->id, item)) return;
-        if (item.lines.empty()) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Plan must declare at least one line before submit");
-            return;
-        }
-        if (!transition_plan(*ctx, exit_code, item, core::status::kPendingApproval)) return;
-        item.status = core::status::kPendingApproval;
-        try {
-            core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, "agent", "plan.submit", plan_entity(item),
-                         core::status::kDraft,
-                         item.status, submit_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Submitted plan " + item.id,
-                {{"plan", item.id}, {"status", item.status}},
-                {"sele plan approve " + item.id + " --by human:<name>"});
-    });
 
     auto approve_args = std::make_shared<ApproveArgs>();
-    auto* approve_cmd = plan->add_subcommand("approve", "Approve a pending plan");
-    add_global_opts(approve_cmd, global);
+    auto* approve_cmd = cli::add_command(
+        *plan, global, exit_code, "approve", "Approve a pending plan",
+        [approve_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, approve_args->id, item)) return code;
+            if (!transition_plan(ctx, code, item, core::status::kActive)) return code;
+            item.status = core::status::kActive;
+            item.approved_by = approve_args->by;
+            item.approved_at = core::model::now_utc();
+            core::store::save_plan(ctx.paths, item);
+            append_event(ctx.paths, approve_args->by, "plan.approve", plan_entity(item),
+                         core::status::kPendingApproval, item.status, approve_args->reason);
+            succeed(ctx, "Approved plan " + item.id,
+                    {{"plan", item.id}, {"status", item.status}},
+                    {"sele line new <line> --plan " + item.id});
+            return 0;
+        });
     approve_cmd->add_option("id", approve_args->id, "Plan id")->required();
     approve_cmd->add_option("--by", approve_args->by, "Approver identity")->default_val("human");
     approve_cmd->add_option("--reason", approve_args->reason, "Decision reason");
-    approve_cmd->callback([&global, &exit_code, approve_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, approve_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, core::status::kActive)) return;
-        item.status = core::status::kActive;
-        item.approved_by = approve_args->by;
-        item.approved_at = core::model::now_utc();
-        try {
-            core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, approve_args->by, "plan.approve", plan_entity(item),
-                         core::status::kPendingApproval, item.status, approve_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Approved plan " + item.id,
-                {{"plan", item.id}, {"status", item.status}},
-                {"sele line new <line> --plan " + item.id});
-    });
 
     auto reject_args = std::make_shared<RejectArgs>();
-    auto* reject_cmd = plan->add_subcommand("reject", "Reject a pending plan");
-    add_global_opts(reject_cmd, global);
+    auto* reject_cmd = cli::add_command(
+        *plan, global, exit_code, "reject", "Reject a pending plan",
+        [reject_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, reject_args->id, item)) return code;
+            if (!transition_plan(ctx, code, item, core::status::kDraft)) return code;
+            item.status = core::status::kDraft;
+            core::store::save_plan(ctx.paths, item);
+            append_event(ctx.paths, "human", "plan.reject", plan_entity(item),
+                         core::status::kPendingApproval, item.status, reject_args->reason);
+            succeed(ctx, "Rejected plan " + item.id,
+                    {{"plan", item.id}, {"status", item.status}},
+                    {"sele plan submit " + item.id});
+            return 0;
+        });
     reject_cmd->add_option("id", reject_args->id, "Plan id")->required();
     reject_cmd->add_option("--reason", reject_args->reason, "Rejection reason")->required();
-    reject_cmd->callback([&global, &exit_code, reject_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, reject_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, core::status::kDraft)) return;
-        item.status = core::status::kDraft;
-        try {
-            core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, "human", "plan.reject", plan_entity(item),
-                         core::status::kPendingApproval, item.status, reject_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Rejected plan " + item.id,
-                {{"plan", item.id}, {"status", item.status}},
-                {"sele plan submit " + item.id});
-    });
 
     auto done_args = std::make_shared<DoneArgs>();
     auto* done_cmd = plan->add_subcommand("done", "Mark an active plan done");
@@ -403,29 +384,25 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto status_args = std::make_shared<StatusArgs>();
-    auto* status_cmd = plan->add_subcommand("status", "Show plan status and line counts");
-    add_global_opts(status_cmd, global);
-    status_cmd->add_option("id", status_args->id, "Plan id")->required();
-    status_cmd->callback([&global, &exit_code, status_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, status_args->id, item)) return;
-        nlohmann::json counts = nlohmann::json::object();
-        try {
-            for (const auto& line : core::store::load_lines(ctx->paths)) {
+    auto* status_cmd = cli::add_command(
+        *plan, global, exit_code, "status", "Show plan status and line counts",
+        [status_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, status_args->id, item)) return code;
+            nlohmann::json counts = nlohmann::json::object();
+            for (const auto& line : core::store::load_lines(ctx.paths)) {
                 if (line.plan != item.id) continue;
                 counts[line.status] = counts.value(line.status, 0) + 1;
             }
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        ctx->out.print_both("Plan " + item.id + " [" + item.status + "]",
-                            {{"plan", item.id},
-                             {"status", item.status},
-                             {"lines", counts},
-                             {"acceptance", item.acceptance.size()}});
-    });
+            ctx.out.print_both("Plan " + item.id + " [" + item.status + "]",
+                               {{"plan", item.id},
+                                {"status", item.status},
+                                {"lines", counts},
+                                {"acceptance", item.acceptance.size()}});
+            return 0;
+        });
+    status_cmd->add_option("id", status_args->id, "Plan id")->required();
 
     auto abort_args = std::make_shared<AbortArgs>();
     auto* abort_cmd = plan->add_subcommand("abort", "Abort a plan");
@@ -548,41 +525,37 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto verify_args = std::make_shared<VerifyArgs>();
-    auto* verify_cmd = plan->add_subcommand("verify", "Verify a plan acceptance point");
-    add_global_opts(verify_cmd, global);
+    auto* verify_cmd = cli::add_command(
+        *plan, global, exit_code, "verify", "Verify a plan acceptance point",
+        [verify_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, verify_args->id, item)) return code;
+            bool found = false;
+            for (auto& acceptance : item.acceptance) {
+                if (acceptance.id != verify_args->acceptance) continue;
+                acceptance.status = "pass";
+                acceptance.verified_by = verify_args->by;
+                acceptance.verified_at = core::model::now_utc();
+                found = true;
+                break;
+            }
+            if (!found) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Acceptance not found: " + verify_args->acceptance);
+                return code;
+            }
+            core::store::save_plan(ctx.paths, item);
+            append_event(ctx.paths, verify_args->by, "plan.verify", plan_entity(item),
+                         "unverified", "pass", verify_args->acceptance);
+            succeed(ctx, "Verified " + verify_args->acceptance + " on plan " + item.id,
+                    {{"plan", item.id},
+                     {"acceptance", verify_args->acceptance},
+                     {"status", "pass"}},
+                    {"sele plan done " + item.id});
+            return 0;
+        });
     verify_cmd->add_option("id", verify_args->id, "Plan id")->required();
     verify_cmd->add_option("acceptance", verify_args->acceptance, "Acceptance id")->required();
     verify_cmd->add_option("--by", verify_args->by, "Verifier identity")->default_val("human");
-    verify_cmd->callback([&global, &exit_code, verify_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, verify_args->id, item)) return;
-        bool found = false;
-        for (auto& acceptance : item.acceptance) {
-            if (acceptance.id != verify_args->acceptance) continue;
-            acceptance.status = "pass";
-            acceptance.verified_by = verify_args->by;
-            acceptance.verified_at = core::model::now_utc();
-            found = true;
-            break;
-        }
-        if (!found) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Acceptance not found: " + verify_args->acceptance);
-            return;
-        }
-        try {
-            core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, verify_args->by, "plan.verify", plan_entity(item),
-                         "unverified", "pass", verify_args->acceptance);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Verified " + verify_args->acceptance + " on plan " + item.id,
-                {{"plan", item.id},
-                 {"acceptance", verify_args->acceptance},
-                 {"status", "pass"}},
-                {"sele plan done " + item.id});
-    });
 }

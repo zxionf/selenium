@@ -30,6 +30,7 @@ void add_global_opts(CLI::App* app, GlobalOptions& options) {
         ->check(CLI::IsMember({"text", "json"}));
     app->add_option("--color", options.color, "Color: auto|always|never")
         ->check(CLI::IsMember({"auto", "always", "never"}));
+    app->add_flag("--no-hints", options.no_hints, "Do not print next-step hints");
 }
 
 std::shared_ptr<Context> make_context(const GlobalOptions& options) {
@@ -37,6 +38,7 @@ std::shared_ptr<Context> make_context(const GlobalOptions& options) {
     ctx->paths = core::store::make_paths(options.root);
     ctx->out = util::Output(options.output == "json" ? util::Output::Format::JSON
                                                      : util::Output::Format::TEXT);
+    ctx->hints = !options.no_hints;
     // Probe the terminal before the first error so compatibility failures can
     // still be styled; the configured mode is applied after loading config.
     util::color::init(util::color::Mode::AUTO);
@@ -120,33 +122,116 @@ bool load_current_task(Context& ctx, int& exit_code, core::model::Task& out) {
 }
 
 std::vector<core::model::Task> topo_sort(std::vector<core::model::Task> tasks) {
-    std::map<std::string, const core::model::Task*> by_uid;
-    for (const auto& task : tasks) by_uid[task.uid] = &task;
-    std::vector<core::model::Task> result;
-    std::set<std::string> visited;
-    std::set<std::string> visiting;
-    std::function<void(const core::model::Task&)> visit = [&](const core::model::Task& task) {
-        if (visited.count(task.uid) != 0 || visiting.count(task.uid) != 0) return;
-        visiting.insert(task.uid);
-        for (const auto& dep : task.depends) {
+    std::map<std::string, std::size_t> by_uid;
+    std::map<std::string, std::size_t> by_key;
+    for (std::size_t index = 0; index < tasks.size(); ++index) {
+        if (!tasks[index].uid.empty()) by_uid[tasks[index].uid] = index;
+        by_key[tasks[index].plan + "." + tasks[index].line + "." + tasks[index].id] = index;
+    }
+
+    std::vector<bool> visited(tasks.size(), false);
+    std::vector<bool> visiting(tasks.size(), false);
+    std::vector<std::size_t> order;
+    order.reserve(tasks.size());
+
+    std::function<void(std::size_t)> visit = [&](std::size_t index) {
+        if (visited[index] || visiting[index]) return;
+        visiting[index] = true;
+        for (const auto& dep : tasks[index].depends) {
             if (dep.value("type", "") != "task") continue;
+            std::size_t next = tasks.size();
             const auto uid = dep.value("uid", "");
-            if (uid.empty()) continue;
-            const auto found = by_uid.find(uid);
-            if (found != by_uid.end()) visit(*found->second);
+            if (!uid.empty()) {
+                const auto found = by_uid.find(uid);
+                if (found != by_uid.end()) next = found->second;
+            }
+            if (next == tasks.size()) {
+                const auto dep_plan = dep.value("plan", tasks[index].plan);
+                const auto dep_line = dep.value("line", tasks[index].line);
+                const auto dep_id = dep.value("id", "");
+                const auto found = by_key.find(dep_plan + "." + dep_line + "." + dep_id);
+                if (found != by_key.end()) next = found->second;
+            }
+            if (next != tasks.size()) visit(next);
         }
-        visiting.erase(task.uid);
-        visited.insert(task.uid);
-        result.push_back(task);
+        visiting[index] = false;
+        visited[index] = true;
+        order.push_back(index);
     };
-    for (const auto& task : tasks) visit(task);
+
+    for (std::size_t index = 0; index < tasks.size(); ++index) visit(index);
+
+    std::vector<core::model::Task> result;
+    result.reserve(order.size());
+    for (const auto index : order) result.push_back(tasks[index]);
     return result;
+}
+
+bool task_ready(const core::model::Task& task, const std::vector<core::model::Plan>& plans,
+                const std::vector<core::model::Line>& lines,
+                const std::vector<core::model::Task>& tasks) {
+    if (task.status != "todo" && task.status != "paused") return false;
+    for (const auto& candidate : tasks) {
+        if (candidate.status == "in_progress") return false;
+    }
+    bool plan_ok = false;
+    for (const auto& plan : plans) {
+        if (plan.id == task.plan && plan.status == "active") plan_ok = true;
+    }
+    if (!plan_ok) return false;
+    bool line_ok = false;
+    for (const auto& line : lines) {
+        if (line.plan == task.plan && line.id == task.line && line.status == "active") {
+            line_ok = true;
+        }
+    }
+    if (!line_ok) return false;
+    for (const auto& dep : task.depends) {
+        if (dep.value("type", "") != "task") continue;
+        const std::string dep_uid = dep.value("uid", "");
+        const std::string dep_id = dep.value("id", "");
+        const std::string dep_plan = dep.value("plan", task.plan);
+        const std::string dep_line = dep.value("line", task.line);
+        bool done = false;
+        for (const auto& candidate : tasks) {
+            const bool by_uid = !dep_uid.empty() && candidate.uid == dep_uid;
+            const bool by_name = dep_uid.empty() && candidate.id == dep_id &&
+                                 candidate.plan == dep_plan && candidate.line == dep_line;
+            if ((by_uid || by_name) &&
+                (candidate.status == "done" || candidate.status == "archived")) {
+                done = true;
+                break;
+            }
+        }
+        if (!done) return false;
+    }
+    return true;
+}
+
+std::vector<core::model::Task> ready_tasks(Context& ctx) {
+    const auto plans = core::store::load_plans(ctx.paths);
+    const auto lines = core::store::load_lines(ctx.paths);
+    const auto tasks = core::store::load_tasks(ctx.paths);
+    std::vector<core::model::Task> ready;
+    for (const auto& task : tasks) {
+        if (task_ready(task, plans, lines, tasks)) ready.push_back(task);
+    }
+    return topo_sort(std::move(ready));
 }
 
 void fail(Context& ctx, int& exit_code, int code, const std::string& message,
           const std::string& suggestion) {
     ctx.out.error(message, suggestion);
     exit_code = code;
+}
+
+void succeed(Context& ctx, const std::string& text, const nlohmann::json& json,
+             const std::vector<std::string>& next) {
+    if (ctx.hints) {
+        ctx.out.success(text, json, next);
+    } else {
+        ctx.out.success(text, json);
+    }
 }
 
 void append_event(const core::store::Paths& paths, const std::string& actor,

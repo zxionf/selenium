@@ -25,6 +25,21 @@ void Output::print_both(const std::string& text, const nlohmann::json& json) {
     print_json(json);
 }
 
+void Output::success(const std::string& text, const nlohmann::json& json,
+                     const std::vector<std::string>& next) {
+    if (format_ == Format::TEXT) {
+        std::cout << color::success(text) << '\n';
+        if (!next.empty()) {
+            std::cout << color::info("Next:") << '\n';
+            for (const auto& command : next) std::cout << "  " << command << '\n';
+        }
+        return;
+    }
+    auto value = json;
+    if (!next.empty()) value["next"] = next;
+    std::cout << value.dump() << '\n';
+}
+
 void Output::error(const std::string& message, const std::string& suggestion,
                    const std::vector<std::string>& next) {
     if (format_ == Format::JSON) {

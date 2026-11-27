@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(sele VERSION 0.21.4 LANGUAGES CXX)
+project(sele VERSION 0.22.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
@@ -62,6 +62,7 @@ add_library(sele_core STATIC
     src/core/store.cpp
     src/util/output.cpp
     src/util/color.cpp
+    src/util/text.cpp
 )
 
 target_include_directories(sele_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -69,6 +70,7 @@ target_include_directories(sele_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_executable(sele
     src/main.cpp
     src/cli/common.cpp
+    src/cli/refs.cpp
     src/cli/init.cpp
     src/cli/version.cpp
     src/cli/plan.cpp
@@ -80,6 +82,7 @@ add_executable(sele
     src/cli/cache.cpp
     src/cli/config.cpp
     src/cli/agent.cpp
+    src/cli/completion.cpp
 )
 
 # Single source of truth for the version: project(VERSION) above. The generated

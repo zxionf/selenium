@@ -1,6 +1,7 @@
 #include "cli/common.hpp"
 
 #include "cli/commands.hpp"
+#include "cli/refs.hpp"
 #include "core/config.hpp"
 #include "core/entity.hpp"
 #include "core/event.hpp"
@@ -8,6 +9,7 @@
 #include "core/git.hpp"
 #include "core/id.hpp"
 #include "core/store.hpp"
+#include "util/color.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -17,41 +19,6 @@
 #include <vector>
 
 namespace {
-
-bool load_task(Context& ctx, int& exit_code, const std::string& id, const std::string& plan,
-               const std::string& line, core::model::Task& out) {
-    std::vector<core::model::Task> matches;
-    const auto ref = parse_task_ref(id, plan, line);
-    try {
-        for (const auto& task : core::store::load_tasks(ctx.paths)) {
-            if (task.id != ref.id) continue;
-            if (!ref.plan.empty() && task.plan != ref.plan) continue;
-            if (!ref.line.empty() && task.line != ref.line) continue;
-            matches.push_back(task);
-        }
-    } catch (const std::exception& error) {
-        fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        return false;
-    }
-    if (matches.empty()) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Task not found: " + id);
-        return false;
-    }
-    if (matches.size() > 1) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR,
-             "Task id is ambiguous across lines; pass --plan and --line");
-        return false;
-    }
-    out = matches.front();
-    return true;
-}
-
-core::model::Step* find_step(core::model::Task& task, const std::string& id) {
-    for (auto& step : task.steps) {
-        if (step.id == id) return &step;
-    }
-    return nullptr;
-}
 
 struct CommitArgs {
     std::string task;
@@ -204,7 +171,8 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                          "Files outside task modules: " + joined);
                     return;
                 }
-                ctx->out.print_text("Warning: files outside task modules: " + joined);
+                ctx->out.print_text(util::color::warn("Warning:") +
+                                    " files outside task modules: " + joined);
             }
         }
 

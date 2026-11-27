@@ -7,6 +7,7 @@
 #include "core/state.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
+#include "util/text.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -100,7 +101,15 @@ void test_entity_roundtrip() {
     step.requires_review = true;
     task.steps.push_back(step);
 
-    const auto round = core::model::task_from_json(core::model::to_json(task));
+    auto raw = core::model::to_json(task);
+    raw["future_field"] = {{"n", 1}};
+    raw["steps"][0]["future_step"] = "keep";
+    raw["acceptance"][0]["future_acc"] = true;
+    const auto round = core::model::task_from_json(raw);
+    const auto again = core::model::to_json(round);
+    CHECK(again["future_field"]["n"] == 1);
+    CHECK(again["steps"][0]["future_step"] == "keep");
+    CHECK(again["acceptance"][0]["future_acc"] == true);
     CHECK(round.uid == task.uid);
     CHECK(round.id == task.id);
     CHECK(round.plan == task.plan);
@@ -149,6 +158,20 @@ void test_entity_roundtrip() {
     CHECK(plan_round.status == plan.status);
     CHECK(plan_round.lines.size() == 1);
     CHECK(plan_round.lines.front().id == "a");
+
+    auto line_raw = core::model::to_json(line);
+    line_raw["future_line"] = "x";
+    line_raw["tasks"][0]["future_task"] = 1;
+    const auto line_again = core::model::to_json(core::model::line_from_json(line_raw));
+    CHECK(line_again["future_line"] == "x");
+    CHECK(line_again["tasks"][0]["future_task"] == 1);
+
+    auto plan_raw = core::model::to_json(plan);
+    plan_raw["future_plan"] = true;
+    plan_raw["lines"][0]["future_ref"] = "y";
+    const auto plan_again = core::model::to_json(core::model::plan_from_json(plan_raw));
+    CHECK(plan_again["future_plan"] == true);
+    CHECK(plan_again["lines"][0]["future_ref"] == "y");
 }
 
 void test_color() {
@@ -186,6 +209,15 @@ void test_git_run() {
     CHECK(!status.output.empty());
 
     std::filesystem::remove_all(root);
+}
+
+void test_text_width() {
+    CHECK(util::text::visible_width("abc") == 3);
+    CHECK(util::text::visible_width("\033[32mdone\033[0m") == 4);
+    CHECK(util::text::visible_width("中文") == 4);
+    CHECK(util::text::visible_width("a中b") == 4);
+    CHECK(util::text::pad_right("中", 3) == "中 ");
+    CHECK(util::text::pad_right("abcd", 2) == "abcd");
 }
 
 void test_store_roundtrip() {
@@ -245,6 +277,11 @@ void test_store_roundtrip() {
 
     const auto expected = paths.lines / "p.a.json";
     CHECK(core::store::line_path(paths, "p", "a") == expected);
+    const auto raw_line = nlohmann::json::parse(core::fsys::read_file(expected));
+    CHECK(raw_line["schema"] == 2);
+    const auto raw_plan =
+        nlohmann::json::parse(core::fsys::read_file(core::store::plan_path(paths, "p")));
+    CHECK(raw_plan["schema"] == 2);
 
     // Stale writers must be rejected instead of silently overwriting.
     auto first = core::store::load_tasks(paths).front();
@@ -278,6 +315,7 @@ int main() {
     test_state_machine();
     test_entity_roundtrip();
     test_color();
+    test_text_width();
     test_git_run();
     test_store_roundtrip();
 

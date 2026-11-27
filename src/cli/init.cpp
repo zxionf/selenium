@@ -7,6 +7,7 @@
 #include "core/fs.hpp"
 #include "core/id.hpp"
 #include "core/store.hpp"
+#include "util/color.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -25,7 +26,9 @@ void register_init_cmd(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                      {"root", ctx->paths.root.string()},
                                      {"sele", ctx->paths.sele.string()},
                                      {"log", has_log}};
-            ctx->out.print_both("Initialized " + ctx->paths.sele.string(), result);
+            ctx->out.print_both(util::color::success("Initialized") + " " +
+                                    ctx->paths.sele.string(),
+                                result);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
         }

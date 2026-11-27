@@ -1,6 +1,7 @@
 #include "cli/common.hpp"
 
 #include "cli/commands.hpp"
+#include "cli/refs.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/git.hpp"
@@ -8,6 +9,7 @@
 #include "core/state.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
+#include "util/text.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -32,34 +34,6 @@ nlohmann::json task_entity(const core::model::Task& task) {
             {"uid", task.uid}};
 }
 
-bool find_task(Context& ctx, int& exit_code, const std::string& id, const std::string& plan,
-               const std::string& line, core::model::Task& out) {
-    std::vector<core::model::Task> matches;
-    const auto ref = parse_task_ref(id, plan, line);
-    try {
-        for (const auto& task : core::store::load_tasks(ctx.paths)) {
-            if (task.id != ref.id) continue;
-            if (!ref.plan.empty() && task.plan != ref.plan) continue;
-            if (!ref.line.empty() && task.line != ref.line) continue;
-            matches.push_back(task);
-        }
-    } catch (const std::exception& error) {
-        fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        return false;
-    }
-    if (matches.empty()) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Task not found: " + id);
-        return false;
-    }
-    if (matches.size() > 1) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR,
-             "Task id is ambiguous across lines; pass --plan and --line");
-        return false;
-    }
-    out = matches.front();
-    return true;
-}
-
 nlohmann::json git_snapshot(const core::store::Paths& paths) {
     if (!core::git::present(paths.root)) return nlohmann::json::object();
     nlohmann::json snapshot = {{"head", core::git::head(paths)},
@@ -75,36 +49,12 @@ nlohmann::json git_snapshot(const core::store::Paths& paths) {
     return snapshot;
 }
 
-std::string next_task_id(const core::store::Paths& paths, const std::string& plan,
-                         const std::string& line) {
-    int highest = 0;
-    for (const auto& task : core::store::load_tasks(paths)) {
-        if (task.plan != plan || task.line != line) continue;
-        if (task.id.size() < 2 || task.id[0] != 'T') continue;
-        try {
-            highest = std::max(highest, std::stoi(task.id.substr(1)));
-        } catch (...) {
-        }
-    }
-    return "T" + std::to_string(highest + 1);
-}
-
 bool acceptance_ok(const core::model::Task& task) {
     for (const auto& acceptance : task.acceptance) {
         const bool human = acceptance.verified_by.rfind("human", 0) == 0;
         if (acceptance.status != "pass") return false;
         if (task.review_policy == "strict" && !human) return false;
         if (task.review_policy == "mixed" && acceptance.requires_human && !human) return false;
-    }
-    return true;
-}
-
-bool transition_task(Context& ctx, int& exit_code, core::model::Task& task,
-                     const std::string& to) {
-    if (!core::state::task_transition(task.status, to)) {
-        fail(ctx, exit_code, exit_codes::STATE_CONFLICT,
-             "Task " + task.id + " cannot go from " + task.status + " to " + to);
-        return false;
     }
     return true;
 }
@@ -125,6 +75,7 @@ struct SelectArgs {
     std::string plan;
     std::string line;
     std::string reason;
+    bool next{false};
 };
 
 struct PauseArgs {
@@ -187,45 +138,6 @@ struct UpdateTaskArgs {
     std::vector<std::string> modules;
     std::string review_policy;
 };
-
-bool find_line_by_id(Context& ctx, int& exit_code, const std::string& plan,
-                     const std::string& line_id, core::model::Line& out) {
-    const std::string effective_plan = plan.empty() ? context_value(ctx.paths, "plan") : plan;
-    const std::string effective_line =
-        line_id.empty() ? context_value(ctx.paths, "line") : line_id;
-    if (effective_line.empty()) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "No line selected",
-             "Pass --line <id>, or run sele line switch <plan>.<line>");
-        return false;
-    }
-    std::vector<core::model::Line> matches;
-    try {
-        for (const auto& line : core::store::load_lines(ctx.paths)) {
-            if (line.id != effective_line) continue;
-            if (!effective_plan.empty() && line.plan != effective_plan) continue;
-            matches.push_back(line);
-        }
-    } catch (const std::exception& error) {
-        fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        return false;
-    }
-    if (matches.empty()) {
-        const std::string qualified = effective_plan.empty()
-                                          ? effective_line
-                                          : effective_plan + "." + effective_line;
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Line not found: " + qualified,
-             "Run sele line list" +
-                 (effective_plan.empty() ? std::string() : " --plan " + effective_plan));
-        return false;
-    }
-    if (matches.size() > 1) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR,
-             "Line id is ambiguous; pass --plan or run sele line switch <plan>.<line>");
-        return false;
-    }
-    out = matches.front();
-    return true;
-}
 
 } // namespace
 
@@ -295,7 +207,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             nlohmann::json items = nlohmann::json::array();
             for (const auto& candidate : ordered) {
                 const std::string display = util::color::short_status(candidate.status);
-                const std::size_t padding = display.size() < 7 ? 7 - display.size() : 1;
+                const std::size_t padding =
+                    util::text::visible_width(display) < 7 ? 7 - util::text::visible_width(display) : 1;
                 text << "  " << candidate.id << "  "
                      << util::color::status(candidate.status) << std::string(padding, ' ')
                      << candidate.title << "\n";
@@ -382,8 +295,9 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Added " + result.id + " to " + line.plan + "." + line.id,
-                            {{"task", result.id}, {"uid", result.uid}, {"status", result.status}});
+        succeed(*ctx, "Added " + result.id + " to " + line.plan + "." + line.id,
+                {{"task", result.id}, {"uid", result.uid}, {"status", result.status}},
+                {"sele task start " + result.id});
     });
 
     auto insert_args = std::make_shared<InsertArgs>();
@@ -500,16 +414,19 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Inserted " + inserted.id + " into " + line.plan + "." + line.id,
-                            {{"task", inserted.id},
-                             {"uid", inserted.uid},
-                             {"status", inserted.status}});
+        succeed(*ctx, "Inserted " + inserted.id + " into " + line.plan + "." + line.id,
+                {{"task", inserted.id},
+                 {"uid", inserted.uid},
+                 {"status", inserted.status}},
+                {"sele task start " + inserted.id});
     });
 
     auto start_args = std::make_shared<SelectArgs>();
     auto* start_cmd = task->add_subcommand("start", "Start a task (auto-pauses the current one)");
     add_global_opts(start_cmd, global);
-    start_cmd->add_option("id", start_args->id, "Task id")->required();
+    start_cmd->add_option("id", start_args->id,
+                          "Task id (use --next to pick the first ready task)");
+    start_cmd->add_flag("--next", start_args->next, "Start the first ready task");
     start_cmd->add_option("--plan", start_args->plan, "Plan id");
     start_cmd->add_option("--line", start_args->line, "Line id");
     start_cmd->add_option("--reason", start_args->reason, "Decision reason")
@@ -517,7 +434,34 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     start_cmd->callback([&global, &exit_code, start_args]() {
         const auto ctx = make_context(global);
         core::model::Task item;
-        if (!find_task(*ctx, exit_code, start_args->id, start_args->plan, start_args->line, item)) {
+        if (start_args->next) {
+            if (!start_args->id.empty()) {
+                fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
+                     "Pass either <id> or --next, not both");
+                return;
+            }
+            auto ready = ready_tasks(*ctx);
+            if (!start_args->plan.empty() || !start_args->line.empty()) {
+                std::vector<core::model::Task> filtered;
+                for (auto& candidate : ready) {
+                    if (!start_args->plan.empty() && candidate.plan != start_args->plan) continue;
+                    if (!start_args->line.empty() && candidate.line != start_args->line) continue;
+                    filtered.push_back(candidate);
+                }
+                ready = std::move(filtered);
+            }
+            if (ready.empty()) {
+                fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "No ready task",
+                     "Run sele next --resume, or sele status");
+                return;
+            }
+            item = ready.front();
+        } else if (start_args->id.empty()) {
+            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Task id is required",
+                 "Pass <id>, or use --next");
+            return;
+        } else if (!find_task(*ctx, exit_code, start_args->id, start_args->plan,
+                              start_args->line, item)) {
             return;
         }
         if (!transition_task(*ctx, exit_code, item, "in_progress")) return;
@@ -582,7 +526,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Started " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Started " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele step add " + item.id + " \"<title>\"", "sele step start " + item.id});
     });
 
     auto pause_args = std::make_shared<PauseArgs>();
@@ -620,7 +565,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Paused " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Paused " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele task resume " + item.id});
     });
 
     auto keep_args = std::make_shared<SelectArgs>();
@@ -711,9 +657,11 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both(ready ? "Finished " + item.id
-                                  : "Submitted " + item.id + " for review",
-                            {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, ready ? "Finished " + item.id : "Submitted " + item.id + " for review",
+                {{"task", item.id}, {"status", item.status}},
+                ready ? std::vector<std::string>{"sele next", "sele task status " + item.id}
+                      : std::vector<std::string>{"sele task verify " + item.id + " A1",
+                                                 "sele task status " + item.id});
     });
 
     auto approve_args = std::make_shared<SelectArgs>();
@@ -742,7 +690,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Approved " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Approved " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele next"});
     });
 
     auto fail_args = std::make_shared<FailArgs>();
@@ -887,8 +836,9 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Verified " + verify_args->acceptance + " on " + item.id,
-                            {{"task", item.id}, {"acceptance", verify_args->acceptance}});
+        succeed(*ctx, "Verified " + verify_args->acceptance + " on " + item.id,
+                {{"task", item.id}, {"acceptance", verify_args->acceptance}},
+                {"sele task done " + item.id});
     });
 
     auto locate_args = std::make_shared<LocateArgs>();
@@ -907,7 +857,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto path = core::store::line_path(ctx->paths, item.plan, item.line);
         const auto relative =
             std::filesystem::relative(path, ctx->paths.sele).generic_string();
-        ctx->out.print_both(relative,
+        ctx->out.print_both(util::color::id(relative),
                             {{"task", item.id},
                              {"uid", item.uid},
                              {"file", relative},

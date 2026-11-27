@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <initializer_list>
 #include <iomanip>
 #include <sstream>
 
@@ -21,6 +22,32 @@ bool bool_or(const nlohmann::json& value, const char* key, bool fallback) {
     return found->get<bool>();
 }
 
+// Known keys win; unknown keys from disk are carried through unchanged.
+nlohmann::json merge_extra(nlohmann::json base, const nlohmann::json& extra) {
+    if (!extra.is_object()) return base;
+    for (auto it = extra.begin(); it != extra.end(); ++it) {
+        if (!base.contains(it.key())) base[it.key()] = it.value();
+    }
+    return base;
+}
+
+nlohmann::json extra_from(const nlohmann::json& value,
+                          std::initializer_list<const char*> known) {
+    nlohmann::json extra = nlohmann::json::object();
+    if (!value.is_object()) return extra;
+    for (auto it = value.begin(); it != value.end(); ++it) {
+        bool is_known = false;
+        for (const char* key : known) {
+            if (it.key() == key) {
+                is_known = true;
+                break;
+            }
+        }
+        if (!is_known) extra[it.key()] = it.value();
+    }
+    return extra;
+}
+
 } // namespace
 
 std::string now_utc() {
@@ -38,29 +65,37 @@ std::string now_utc() {
 }
 
 nlohmann::json to_json(const Acceptance& value) {
-    return {{"id", value.id},
-            {"desc", value.desc},
-            {"status", value.status},
-            {"verified_by", value.verified_by.empty() ? nlohmann::json(nullptr)
-                                                      : nlohmann::json(value.verified_by)},
-            {"verified_at", value.verified_at.empty() ? nlohmann::json(nullptr)
-                                                      : nlohmann::json(value.verified_at)},
-            {"requires_human", value.requires_human}};
+    return merge_extra(nlohmann::json{{"id", value.id},
+                                      {"desc", value.desc},
+                                      {"status", value.status},
+                                      {"verified_by", value.verified_by.empty()
+                                                          ? nlohmann::json(nullptr)
+                                                          : nlohmann::json(value.verified_by)},
+                                      {"verified_at", value.verified_at.empty()
+                                                          ? nlohmann::json(nullptr)
+                                                          : nlohmann::json(value.verified_at)},
+                                      {"requires_human", value.requires_human}},
+                       value.extra);
 }
 
 nlohmann::json to_json(const Step& value) {
-    return {{"id", value.id},
-            {"title", value.title},
-            {"desc", value.desc},
-            {"status", value.status},
-            {"skipped_reason", value.skipped_reason.empty() ? nlohmann::json(nullptr)
-                                                            : nlohmann::json(value.skipped_reason)},
-            {"jump_meta", value.jump_meta.empty() ? nlohmann::json(nullptr)
-                                                  : nlohmann::json(value.jump_meta)},
-            {"requires_review", value.requires_review},
-            {"locked", value.locked},
-            {"lock_reason", value.lock_reason.empty() ? nlohmann::json(nullptr)
-                                                       : nlohmann::json(value.lock_reason)}};
+    return merge_extra(
+        nlohmann::json{{"id", value.id},
+                       {"title", value.title},
+                       {"desc", value.desc},
+                       {"status", value.status},
+                       {"skipped_reason", value.skipped_reason.empty()
+                                              ? nlohmann::json(nullptr)
+                                              : nlohmann::json(value.skipped_reason)},
+                       {"jump_meta", value.jump_meta.empty()
+                                         ? nlohmann::json(nullptr)
+                                         : nlohmann::json(value.jump_meta)},
+                       {"requires_review", value.requires_review},
+                       {"locked", value.locked},
+                       {"lock_reason", value.lock_reason.empty()
+                                           ? nlohmann::json(nullptr)
+                                           : nlohmann::json(value.lock_reason)}},
+        value.extra);
 }
 
 nlohmann::json to_json(const Task& value) {
@@ -68,7 +103,7 @@ nlohmann::json to_json(const Task& value) {
     for (const auto& item : value.acceptance) acceptance.push_back(to_json(item));
     nlohmann::json steps = nlohmann::json::array();
     for (const auto& item : value.steps) steps.push_back(to_json(item));
-    return {{"uid", value.uid},
+    return merge_extra(nlohmann::json{{"uid", value.uid},
             {"id", value.id},
             {"plan", value.plan},
             {"line", value.line},
@@ -93,7 +128,8 @@ nlohmann::json to_json(const Task& value) {
                                       : nlohmann::json(value.archived_git_head)},
             {"created_at", value.created_at},
             {"finished_at", value.finished_at.empty() ? nlohmann::json(nullptr)
-                                                      : nlohmann::json(value.finished_at)}};
+                                                      : nlohmann::json(value.finished_at)}},
+                       value.extra);
 }
 
 nlohmann::json to_json(const Line& value) {
@@ -101,15 +137,16 @@ nlohmann::json to_json(const Line& value) {
     for (const auto& item : value.acceptance) acceptance.push_back(to_json(item));
     nlohmann::json tasks = nlohmann::json::array();
     for (const auto& item : value.tasks) tasks.push_back(to_json(item));
-    return {{"id", value.id},
-            {"plan", value.plan},
-            {"goal", value.goal},
-            {"status", value.status},
-            {"created_at", value.created_at},
-            {"modules", value.modules},
-            {"depends", value.depends},
-            {"acceptance", acceptance},
-            {"tasks", tasks}};
+    return merge_extra(nlohmann::json{{"id", value.id},
+                                      {"plan", value.plan},
+                                      {"goal", value.goal},
+                                      {"status", value.status},
+                                      {"created_at", value.created_at},
+                                      {"modules", value.modules},
+                                      {"depends", value.depends},
+                                      {"acceptance", acceptance},
+                                      {"tasks", tasks}},
+                       value.extra);
 }
 
 nlohmann::json to_json(const Plan& value) {
@@ -117,18 +154,22 @@ nlohmann::json to_json(const Plan& value) {
     for (const auto& item : value.acceptance) acceptance.push_back(to_json(item));
     nlohmann::json lines = nlohmann::json::array();
     for (const auto& item : value.lines) {
-        lines.push_back({{"id", item.id}, {"depends", item.depends}});
+        lines.push_back(merge_extra(
+            nlohmann::json{{"id", item.id}, {"depends", item.depends}}, item.extra));
     }
-    return {{"id", value.id},
-            {"goal", value.goal},
-            {"status", value.status},
-            {"created_at", value.created_at},
-            {"approved_by", value.approved_by.empty() ? nlohmann::json(nullptr)
-                                                      : nlohmann::json(value.approved_by)},
-            {"approved_at", value.approved_at.empty() ? nlohmann::json(nullptr)
-                                                      : nlohmann::json(value.approved_at)},
-            {"acceptance", acceptance},
-            {"lines", lines}};
+    return merge_extra(nlohmann::json{{"id", value.id},
+                                      {"goal", value.goal},
+                                      {"status", value.status},
+                                      {"created_at", value.created_at},
+                                      {"approved_by", value.approved_by.empty()
+                                                          ? nlohmann::json(nullptr)
+                                                          : nlohmann::json(value.approved_by)},
+                                      {"approved_at", value.approved_at.empty()
+                                                          ? nlohmann::json(nullptr)
+                                                          : nlohmann::json(value.approved_at)},
+                                      {"acceptance", acceptance},
+                                      {"lines", lines}},
+                       value.extra);
 }
 
 nlohmann::json to_json(const Event& value) {
@@ -151,6 +192,8 @@ Acceptance acceptance_from_json(const nlohmann::json& value) {
     result.verified_by = string_or(value, "verified_by", "");
     result.verified_at = string_or(value, "verified_at", "");
     result.requires_human = bool_or(value, "requires_human", false);
+    result.extra = extra_from(value, {"id", "desc", "status", "verified_by", "verified_at",
+                                      "requires_human"});
     return result;
 }
 
@@ -165,6 +208,9 @@ Step step_from_json(const nlohmann::json& value) {
     result.requires_review = bool_or(value, "requires_review", false);
     result.locked = bool_or(value, "locked", false);
     result.lock_reason = string_or(value, "lock_reason", "");
+    result.extra = extra_from(value, {"id", "title", "desc", "status", "skipped_reason",
+                                      "jump_meta", "requires_review", "locked",
+                                      "lock_reason"});
     return result;
 }
 
@@ -205,6 +251,11 @@ Task task_from_json(const nlohmann::json& value) {
     result.archived_git_head = string_or(value, "archived_git_head", "");
     result.created_at = string_or(value, "created_at", "");
     result.finished_at = string_or(value, "finished_at", "");
+    result.extra = extra_from(value, {"uid", "id", "plan", "line", "title", "goal", "status",
+                                      "review_policy", "current_step", "skipped_count", "rev",
+                                      "modules", "depends", "acceptance", "steps",
+                                      "pause_context", "locked", "archived_at",
+                                      "archived_git_head", "created_at", "finished_at"});
     return result;
 }
 
@@ -225,6 +276,8 @@ Line line_from_json(const nlohmann::json& value) {
     if (const auto found = value.find("tasks"); found != value.end() && found->is_array()) {
         for (const auto& item : *found) result.tasks.push_back(task_from_json(item));
     }
+    result.extra = extra_from(value, {"id", "plan", "goal", "status", "created_at", "modules",
+                                      "depends", "acceptance", "tasks"});
     return result;
 }
 
@@ -244,9 +297,12 @@ Plan plan_from_json(const nlohmann::json& value) {
             LineRef ref;
             ref.id = string_or(item, "id", "");
             if (const auto depends = item.find("depends"); depends != item.end()) ref.depends = *depends;
+            ref.extra = extra_from(item, {"id", "depends"});
             result.lines.push_back(ref);
         }
     }
+    result.extra = extra_from(value, {"id", "goal", "status", "created_at", "approved_by",
+                                      "approved_at", "acceptance", "lines"});
     return result;
 }
 

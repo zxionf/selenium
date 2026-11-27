@@ -1,6 +1,7 @@
 #include "cli/common.hpp"
 
 #include "cli/commands.hpp"
+#include "cli/refs.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/id.hpp"
@@ -58,31 +59,6 @@ std::filesystem::path latest_archive(const core::store::Paths& paths,
         if (best.empty() || name > best.filename().string()) best = entry.path();
     }
     return best;
-}
-
-bool load_plan(Context& ctx, int& exit_code, const std::string& id, core::model::Plan& out) {
-    const auto path = core::store::plan_path(ctx.paths, id);
-    if (!core::fsys::exists(path)) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Plan not found: " + id);
-        return false;
-    }
-    try {
-        out = core::model::plan_from_json(nlohmann::json::parse(core::fsys::read_file(path)));
-    } catch (const std::exception& error) {
-        fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        return false;
-    }
-    return true;
-}
-
-bool transition_plan(Context& ctx, int& exit_code, core::model::Plan& plan,
-                     const std::string& to) {
-    if (!core::state::plan_transition(plan.status, to)) {
-        fail(ctx, exit_code, exit_codes::STATE_CONFLICT,
-             "Plan " + plan.id + " cannot go from " + plan.status + " to " + to);
-        return false;
-    }
-    return true;
 }
 
 struct NewArgs {
@@ -211,8 +187,9 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Created plan " + result.id,
-                            {{"plan", result.id}, {"status", result.status}});
+        succeed(*ctx, "Created plan " + result.id,
+                {{"plan", result.id}, {"status", result.status}},
+                {"sele plan submit " + result.id});
     });
 
     auto list_args = std::make_shared<ListArgs>();
@@ -333,8 +310,9 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Approved plan " + item.id,
-                            {{"plan", item.id}, {"status", item.status}});
+        succeed(*ctx, "Approved plan " + item.id,
+                {{"plan", item.id}, {"status", item.status}},
+                {"sele line new <line> --plan " + item.id});
     });
 
     auto reject_args = std::make_shared<RejectArgs>();
@@ -408,8 +386,9 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Closed plan " + item.id,
-                            {{"plan", item.id}, {"status", item.status}});
+        succeed(*ctx, "Closed plan " + item.id,
+                {{"plan", item.id}, {"status", item.status}},
+                {"sele plan archive " + item.id});
     });
 
     auto status_args = std::make_shared<StatusArgs>();
@@ -586,9 +565,10 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Verified " + verify_args->acceptance + " on plan " + item.id,
-                            {{"plan", item.id},
-                             {"acceptance", verify_args->acceptance},
-                             {"status", "pass"}});
+        succeed(*ctx, "Verified " + verify_args->acceptance + " on plan " + item.id,
+                {{"plan", item.id},
+                 {"acceptance", verify_args->acceptance},
+                 {"status", "pass"}},
+                {"sele plan done " + item.id});
     });
 }

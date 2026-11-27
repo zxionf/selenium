@@ -4,7 +4,8 @@
 
 它只做三件事：**记录意图、记录进度、留下证据**。所有状态存放在工具私有目录 `.sele/`（类比 `.git/`），只能通过 `sele` 命令读写。
 
-> 当前版本 **0.21.3**。**只支持当前 `.sele` 结构**：结构不匹配会直接拒绝（退出码 4），不提供迁移。
+> 当前版本 **0.22.0**。**只支持当前 `.sele` 结构**：结构不匹配会直接拒绝（退出码 4），不提供迁移。
+> 0.22.0 实现说明见 [`docs/todo.md`](docs/todo.md)；`docs/sele-0.21.3*.md` 仍是行为基线文档。
 
 ## 特性
 
@@ -15,6 +16,9 @@
 - **审核分层**：`strict` / `lenient` / `mixed`，未满足时自动转 `pending_review`。
 - **可审计**：`log.jsonl` append-only，`sele log` 可查。
 - **可脚本化**：所有命令支持 `--root` 与 `--output text|json`，退出码固定。
+- **并发安全**：写操作持 `.sele` 锁，`Task.rev` 拒绝陈旧写入。
+- **人体工学**：上下文自动推断、可省略当前 task/step、成功提示下一步、彩色输出（`--color auto|always|never`，`--no-hints`）。
+- **补全**：`sele completion bash|zsh|fish`。
 
 ## 安装
 
@@ -77,18 +81,33 @@ sele plan done demo
 
 ```text
 sele init                      初始化 .sele/
-sele plan   new|submit|approve|reject|done|verify|status|show|archive|restore|list
-sele line   new|activate|switch|status|verify|done|abandon|dep-add|dep-remove|check|list
-sele task   add|start|pause|resume|done|approve|fail|retry|block|unblock|verify|archive|revive|list
-sele step   add|start|done|skip|goto|approve|reject|list
+sele plan   new|submit|approve|reject|done|verify|status|show|switch|abort|archive|restore|list
+sele line   new|activate|switch|status|verify|done|block|unblock|abandon|dep-add|dep-remove|check|list
+sele task   add|insert|start|pause|resume|done|approve|reject|fail|retry|block|unblock|verify|update|locate|move|archive|revive|keep|status|list
+sele step   add|start|done|skip|goto|lock|unlock|fail|block|unblock|approve|reject|update|delete|move|list
 sele task [--all|--global]
 sele step [--all|--global]
-sele next / status / tree / log / check
-sele git    status|diff|log|commit   # 写操作需用户审查
+sele next / status / tree / log / check / decision record
+sele git    status|diff|log|health|commit|stash|branch|reconcile   # 写操作需用户审查
+sele cache  rebuild / sele config / sele agent
+sele completion bash|zsh|fish
 sele version
 ```
 
+常用快捷方式（上下文已设置时）：
+
+```bash
+sele plan switch demo
+sele line switch auth
+sele task add "实现登录接口" --acceptance "返回 token"
+sele task start --next
+sele step start
+sele step done
+sele task done
+```
+
 完整参数见 `sele <命令> --help`；实现说明见 [`docs/sele-0.21.3.md`](docs/sele-0.21.3.md)。
+0.22.0 的行为变化（颜色、上下文默认、`--next`、并发保护）见 [`docs/todo.md`](docs/todo.md)。
 
 ## 文档
 
@@ -96,7 +115,9 @@ sele version
 |---|---|
 | [`docs/sele-f.md`](docs/sele-f.md) | 接口契约：命令、字段、状态、目录 |
 | [`docs/sele-f-d.md`](docs/sele-f-d.md) | 概念模型：为什么这样设计、边界 |
-| [`docs/sele-0.21.3.md`](docs/sele-0.21.3.md) | 0.21.3 实际实现、状态机、范围裁剪 |
+| [`docs/sele-0.21.3.md`](docs/sele-0.21.3.md) | 0.21.3 实现基线、状态机、范围裁剪 |
+| [`docs/todo.md`](docs/todo.md) | 0.22.0 改进计划与实施进度 |
+| [`docs/review/`](docs/review/) | 结构/可维护性/可扩展性评估 |
 | [`docs/README.md`](docs/README.md) | 文档索引 |
 
 ## 开发

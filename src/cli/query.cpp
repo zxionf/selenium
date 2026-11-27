@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <set>
@@ -25,68 +26,6 @@ namespace {
 
 std::string context_plan(const core::store::Paths& paths) {
     return context_value(paths, "plan");
-}
-
-bool task_ready(const core::model::Task& task, const std::vector<core::model::Plan>& plans,
-                const std::vector<core::model::Line>& lines,
-                const std::vector<core::model::Task>& tasks) {
-    if (task.status != "todo" && task.status != "paused") return false;
-    for (const auto& candidate : tasks) {
-        if (candidate.status == "in_progress") return false;
-    }
-    bool plan_ok = false;
-    for (const auto& plan : plans) {
-        if (plan.id == task.plan && plan.status == "active") plan_ok = true;
-    }
-    if (!plan_ok) return false;
-    bool line_ok = false;
-    for (const auto& line : lines) {
-        if (line.plan == task.plan && line.id == task.line && line.status == "active") {
-            line_ok = true;
-        }
-    }
-    if (!line_ok) return false;
-    for (const auto& dep : task.depends) {
-        if (dep.value("type", "") != "task") continue;
-        const std::string dep_uid = dep.value("uid", "");
-        const std::string dep_id = dep.value("id", "");
-        const std::string dep_plan = dep.value("plan", task.plan);
-        const std::string dep_line = dep.value("line", task.line);
-        bool done = false;
-        for (const auto& candidate : tasks) {
-            const bool by_uid = !dep_uid.empty() && candidate.uid == dep_uid;
-            const bool by_name = dep_uid.empty() && candidate.id == dep_id &&
-                                 candidate.plan == dep_plan && candidate.line == dep_line;
-            if ((by_uid || by_name) &&
-                (candidate.status == "done" || candidate.status == "archived")) {
-                done = true;
-                break;
-            }
-        }
-        if (!done) return false;
-    }
-    return true;
-}
-
-std::vector<core::model::Task> order_tasks(const std::vector<core::model::Task>& ready) {
-    std::map<std::string, core::model::Task> by_key;
-    for (const auto& task : ready) by_key[task.plan + "." + task.line + "." + task.id] = task;
-
-    std::vector<core::model::Task> result;
-    std::set<std::string> visited;
-    std::function<void(const core::model::Task&)> visit = [&](const core::model::Task& task) {
-        const auto key = task.plan + "." + task.line + "." + task.id;
-        if (!visited.insert(key).second) return;
-        for (const auto& dep : task.depends) {
-            if (dep.value("type", "") != "task") continue;
-            const auto found =
-                by_key.find(task.plan + "." + task.line + "." + dep.value("id", ""));
-            if (found != by_key.end()) visit(found->second);
-        }
-        result.push_back(task);
-    };
-    for (const auto& task : ready) visit(task);
-    return result;
 }
 
 struct NextArgs {
@@ -171,7 +110,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                  }
                                  return left.uid < right.uid;
                              });
-            ready = order_tasks(ready);
+            ready = topo_sort(ready);
 
             nlohmann::json items = nlohmann::json::array();
             std::string current;
@@ -249,20 +188,25 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             }
 
             std::ostringstream text;
-            text << "Plan: " << (plan_id.empty() ? "<none>" : plan_id);
+            const std::string plan_label =
+                !plan_id.empty() ? plan_id
+                                 : (plans.size() == 1 ? plans.front().id : std::string("<all>"));
+            text << "Plan: " << util::color::id(plan_label);
             text << "\nLines: " << line_items.size();
             for (const auto& line : line_items) {
                 text << "\n  " << util::color::status(line["status"].get<std::string>()) << "  "
-                     << line["plan"].get<std::string>() << "." << line["id"].get<std::string>();
+                     << util::color::id(line["plan"].get<std::string>() + "." +
+                                        line["id"].get<std::string>());
             }
             text << "\nTasks:";
             for (const auto& item : task_counts.items()) {
                 text << " " << util::color::status(item.key()) << "="
                      << item.value().get<int>();
             }
-            text << "\nCurrent: " << (current.empty() ? "<none>" : current);
+            text << "\nCurrent: " << (current.empty() ? std::string("<none>") : util::color::id(current));
             for (const auto& warning : warnings) {
-                text << "\nWarning: " << warning.get<std::string>();
+                text << "\n" << util::color::warn("Warning:") << " "
+                     << warning.get<std::string>();
             }
 
             nlohmann::json git = nlohmann::json::object();
@@ -392,7 +336,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& event : filtered) {
                 nlohmann::json item = core::model::to_json(event);
                 items.push_back(item);
-                text << event.ts << "  " << util::color::op(event.op) << "  "
+                text << util::color::muted(event.ts) << "  " << util::color::op(event.op) << "  "
                      << event.entity.value("plan", "") << "/"
                      << event.entity.value("line", "") << "/"
                      << event.entity.value("task", "") << "  " << event.reason << "\n";
@@ -468,6 +412,14 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             const auto lines = core::store::load_lines(ctx->paths);
             const auto tasks = core::store::load_tasks(ctx->paths);
 
+            const auto allowed_status = [](const std::string& value,
+                                           std::initializer_list<const char*> allowed) {
+                for (const char* item : allowed) {
+                    if (value == item) return true;
+                }
+                return false;
+            };
+
             std::map<std::string, const core::model::Line*> line_index;
             std::map<std::string, const core::model::Task*> task_index;
             for (const auto& line : lines) line_index[line.plan + "." + line.id] = &line;
@@ -476,6 +428,10 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& plan : plans) {
                 if (!check_args->plan.empty() && plan.id != check_args->plan) continue;
                 if (plan.lines.empty()) problems.push_back("plan " + plan.id + " has no line");
+                if (!allowed_status(plan.status, {"draft", "pending_approval", "active", "done",
+                                                   "aborted", "archived"})) {
+                    problems.push_back("plan " + plan.id + " has invalid status " + plan.status);
+                }
                 for (const auto& ref : plan.lines) {
                     if (line_index.find(plan.id + "." + ref.id) == line_index.end()) {
                         problems.push_back("plan " + plan.id + " references missing line " + ref.id);
@@ -485,6 +441,10 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& line : lines) {
                 if (!check_args->plan.empty() && line.plan != check_args->plan) continue;
                 if (!core::id::valid_name(line.id)) problems.push_back("invalid line id " + line.id);
+                if (!allowed_status(line.status,
+                                    {"draft", "active", "done", "blocked", "abandoned"})) {
+                    problems.push_back("line " + line.id + " has invalid status " + line.status);
+                }
                 bool plan_found = false;
                 for (const auto& plan : plans) {
                     if (plan.id == line.plan) plan_found = true;
@@ -500,6 +460,18 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& task : tasks) {
                 if (!check_args->plan.empty() && task.plan != check_args->plan) continue;
                 if (!core::id::valid_name(task.id)) problems.push_back("invalid task id " + task.id);
+                if (!allowed_status(task.status, {"todo", "in_progress", "done", "pending_review",
+                                                  "paused", "blocked", "failed", "archived"})) {
+                    problems.push_back("task " + task.id + " has invalid status " + task.status);
+                }
+                for (const auto& step : task.steps) {
+                    if (!allowed_status(step.status, {"todo", "in_progress", "done",
+                                                      "pending_review", "blocked", "failed",
+                                                      "skipped"})) {
+                        problems.push_back("step " + step.id + " in task " + task.id +
+                                           " has invalid status " + step.status);
+                    }
+                }
                 if (line_index.find(task.plan + "." + task.line) == line_index.end()) {
                     problems.push_back("task " + task.id + " references missing line");
                 }
@@ -630,7 +602,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 fail(*ctx, exit_code, exit_codes::LINT_FAILED, message);
                 return;
             }
-            ctx->out.print_both("check passed",
+            ctx->out.print_both(util::color::success("check passed"),
                                 {{"command", "check"}, {"ok", true}, {"problems", problems}});
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());

@@ -1,11 +1,13 @@
 #include "cli/common.hpp"
 
 #include "cli/commands.hpp"
+#include "cli/refs.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/state.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
+#include "util/text.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -24,48 +26,6 @@ nlohmann::json step_entity(const core::model::Task& task, const core::model::Ste
             {"line", task.line},
             {"task", task.id},
             {"step", step.id}};
-}
-
-bool load_task(Context& ctx, int& exit_code, const std::string& id, const std::string& plan,
-               const std::string& line, core::model::Task& out) {
-    std::vector<core::model::Task> matches;
-    const auto ref = parse_task_ref(id, plan, line);
-    try {
-        for (const auto& task : core::store::load_tasks(ctx.paths)) {
-            if (task.id != ref.id) continue;
-            if (!ref.plan.empty() && task.plan != ref.plan) continue;
-            if (!ref.line.empty() && task.line != ref.line) continue;
-            matches.push_back(task);
-        }
-    } catch (const std::exception& error) {
-        fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        return false;
-    }
-    if (matches.empty()) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Task not found: " + id);
-        return false;
-    }
-    if (matches.size() > 1) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR,
-             "Task id is ambiguous across lines; pass --plan and --line");
-        return false;
-    }
-    out = matches.front();
-    return true;
-}
-
-core::model::Step* find_step(core::model::Task& task, const std::string& id) {
-    for (auto& step : task.steps) {
-        if (step.id == id) return &step;
-    }
-    return nullptr;
-}
-
-bool load_task_or_current(Context& ctx, int& exit_code, const std::string& id,
-                          const std::string& plan, const std::string& line,
-                          core::model::Task& out) {
-    if (!id.empty()) return load_task(ctx, exit_code, id, plan, line, out);
-    return load_current_task(ctx, exit_code, out);
 }
 
 core::model::Step* first_step_with_status(core::model::Task& task, const std::string& status) {
@@ -88,28 +48,6 @@ core::model::Step* active_step(core::model::Task& task) {
         found = &step;
     }
     return found;
-}
-
-std::string next_step_id(const core::model::Task& task) {
-    int highest = 0;
-    for (const auto& step : task.steps) {
-        if (step.id.size() < 2 || step.id[0] != 'S') continue;
-        try {
-            highest = std::max(highest, std::stoi(step.id.substr(1)));
-        } catch (...) {
-        }
-    }
-    return "S" + std::to_string(highest + 1);
-}
-
-bool transition_step(Context& ctx, int& exit_code, const core::model::Step& step,
-                     const std::string& to) {
-    if (!core::state::step_transition(step.status, to)) {
-        fail(ctx, exit_code, exit_codes::STATE_CONFLICT,
-             "Step " + step.id + " cannot go from " + step.status + " to " + to);
-        return false;
-    }
-    return true;
 }
 
 bool save_task(Context& ctx, int& exit_code, const core::model::Task& task) {
@@ -245,14 +183,16 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         nlohmann::json tasks_json = nlohmann::json::array();
         for (const auto& task : selected) {
             const std::string task_display = util::color::short_status(task.status);
-            const std::size_t task_padding =
-                task_display.size() < 7 ? 7 - task_display.size() : 1;
+            const std::size_t task_padding = util::text::visible_width(task_display) < 7
+                                                ? 7 - util::text::visible_width(task_display)
+                                                : 1;
             text << task.id << "  " << util::color::status(task.status)
                  << std::string(task_padding, ' ') << task.title << "\n";
             nlohmann::json items = nlohmann::json::array();
             for (const auto& item : task.steps) {
                 const std::string display = util::color::short_status(item.status);
-                const std::size_t padding = display.size() < 7 ? 7 - display.size() : 1;
+                const std::size_t padding =
+                    util::text::visible_width(display) < 7 ? 7 - util::text::visible_width(display) : 1;
                 text << "  " << item.id << "  " << util::color::status(item.status)
                      << std::string(padding, ' ') << item.title << "\n";
                 items.push_back({{"id", item.id},
@@ -322,8 +262,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Added " + item.id + " to " + task.id,
-                            {{"task", task.id}, {"step", item.id}, {"status", item.status}});
+        succeed(*ctx, "Added " + item.id + " to " + task.id,
+                {{"task", task.id}, {"step", item.id}, {"status", item.status}},
+                {"sele step start " + task.id + " " + item.id});
     });
 
     auto start_args = std::make_shared<StepArgs>();
@@ -386,8 +327,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Started " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"status", item->status}});
+        succeed(*ctx, "Started " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                {"sele step done " + task.id + " " + item->id});
     });
 
     auto done_args = std::make_shared<DoneArgs>();
@@ -439,8 +381,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Finished " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"status", item->status}});
+        succeed(*ctx, "Finished " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                {"sele step start " + task.id, "sele task done " + task.id});
     });
 
     auto skip_args = std::make_shared<SkipArgs>();
@@ -479,8 +422,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Skipped " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"status", item->status}});
+        succeed(*ctx, "Skipped " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                {"sele step start " + task.id});
     });
 
     auto goto_args = std::make_shared<GotoArgs>();

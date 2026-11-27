@@ -1,6 +1,7 @@
 #include "cli/common.hpp"
 
 #include "cli/commands.hpp"
+#include "cli/refs.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/id.hpp"
@@ -21,75 +22,6 @@ namespace {
 
 nlohmann::json line_entity(const core::model::Line& line) {
     return {{"type", "line"}, {"plan", line.plan}, {"line", line.id}};
-}
-
-bool load_plan(Context& ctx, int& exit_code, const std::string& id, core::model::Plan& out) {
-    const auto path = core::store::plan_path(ctx.paths, id);
-    if (!core::fsys::exists(path)) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Plan not found: " + id);
-        return false;
-    }
-    try {
-        out = core::model::plan_from_json(nlohmann::json::parse(core::fsys::read_file(path)));
-    } catch (const std::exception& error) {
-        fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        return false;
-    }
-    return true;
-}
-
-bool load_line(Context& ctx, int& exit_code, const std::string& plan, const std::string& id,
-               core::model::Line& out) {
-    const std::string effective = plan.empty() ? context_value(ctx.paths, "plan") : plan;
-    if (effective.empty()) {
-        std::vector<core::model::Line> matches;
-        try {
-            for (const auto& line : core::store::load_lines(ctx.paths)) {
-                if (line.id == id) matches.push_back(line);
-            }
-        } catch (const std::exception& error) {
-            fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return false;
-        }
-        if (matches.size() == 1) {
-            out = matches.front();
-            return true;
-        }
-        if (matches.size() > 1) {
-            fail(ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Line id is ambiguous across plans: " + id,
-                 "Pass --plan, or run sele line switch <plan>.<line>");
-            return false;
-        }
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Line not found: " + id,
-             "Run sele line list to see available lines");
-        return false;
-    }
-
-    const auto path = core::store::line_path(ctx.paths, effective, id);
-    if (!core::fsys::exists(path)) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR,
-             "Line not found: " + effective + "." + id,
-             "Run sele line list --plan " + effective);
-        return false;
-    }
-    try {
-        out = core::model::line_from_json(nlohmann::json::parse(core::fsys::read_file(path)));
-    } catch (const std::exception& error) {
-        fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        return false;
-    }
-    return true;
-}
-
-bool transition_line(Context& ctx, int& exit_code, core::model::Line& line,
-                     const std::string& to) {
-    if (!core::state::line_transition(line.status, to)) {
-        fail(ctx, exit_code, exit_codes::STATE_CONFLICT,
-             "Line " + line.id + " cannot go from " + line.status + " to " + to);
-        return false;
-    }
-    return true;
 }
 
 bool reaches(const std::map<std::string, std::vector<std::string>>& graph,
@@ -245,8 +177,10 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Created line " + result.plan + "." + result.id,
-                            {{"plan", plan.id}, {"line", result.id}, {"status", result.status}});
+        succeed(*ctx, "Created line " + result.plan + "." + result.id,
+                {{"plan", plan.id}, {"line", result.id}, {"status", result.status}},
+                {"sele line switch " + result.plan + "." + result.id,
+                 "sele task add \"<title>\""});
     });
 
     auto activate_args = std::make_shared<ActivateArgs>();
@@ -402,8 +336,9 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Closed line " + item.plan + "." + item.id,
-                            {{"line", item.id}, {"status", item.status}});
+        succeed(*ctx, "Closed line " + item.plan + "." + item.id,
+                {{"line", item.id}, {"status", item.status}},
+                {"sele plan done " + item.plan});
     });
 
     auto block_args = std::make_shared<BlockArgs>();
@@ -541,10 +476,11 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Verified " + verify_args->acceptance + " on line " + item.id,
-                            {{"line", item.id},
-                             {"acceptance", verify_args->acceptance},
-                             {"status", "pass"}});
+        succeed(*ctx, "Verified " + verify_args->acceptance + " on line " + item.id,
+                {{"line", item.id},
+                 {"acceptance", verify_args->acceptance},
+                 {"status", "pass"}},
+                {"sele line done " + item.id});
     });
 
     auto dep_add_args = std::make_shared<DepAddArgs>();

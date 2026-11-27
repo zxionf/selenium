@@ -16,6 +16,7 @@ struct GlobalOptions {
     std::string output{"text"};
     // Empty means "use .sele/config.json"; CLI11 fills it only when passed.
     std::string color;
+    bool no_hints{false};
 };
 
 void add_global_opts(CLI::App* app, GlobalOptions& options);
@@ -25,6 +26,7 @@ struct Context {
     util::Output out;
     int drift{0};
     std::string drift_message;
+    bool hints{true};
 };
 
 std::shared_ptr<Context> make_context(const GlobalOptions& options);
@@ -49,9 +51,21 @@ bool load_current_task(Context& ctx, int& exit_code, core::model::Task& out);
 // Stable dependency-first order; cycles fall back in place.
 std::vector<core::model::Task> topo_sort(std::vector<core::model::Task> tasks);
 
+// Ready = todo/paused, no in_progress task anywhere, active plan/line, deps done.
+bool task_ready(const core::model::Task& task, const std::vector<core::model::Plan>& plans,
+                const std::vector<core::model::Line>& lines,
+                const std::vector<core::model::Task>& tasks);
+
+// Ready tasks in dependency order (uses the store snapshot).
+std::vector<core::model::Task> ready_tasks(Context& ctx);
+
 // Print an error in the active output format and set the process exit code.
 void fail(Context& ctx, int& exit_code, int code, const std::string& message,
           const std::string& suggestion = "");
+
+// Success output with optional next-step hints (suppressed by --no-hints).
+void succeed(Context& ctx, const std::string& text, const nlohmann::json& json,
+             const std::vector<std::string>& next = {});
 
 void append_event(const core::store::Paths& paths, const std::string& actor,
                   const std::string& op, const nlohmann::json& entity,
@@ -69,3 +83,4 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code);
 void register_cache_cmds(CLI::App& app, GlobalOptions& global, int& exit_code);
 void register_config_cmds(CLI::App& app, GlobalOptions& global, int& exit_code);
 void register_agent_cmd(CLI::App& app, GlobalOptions& global, int& exit_code);
+void register_completion_cmd(CLI::App& app, GlobalOptions& global, int& exit_code);

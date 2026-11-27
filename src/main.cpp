@@ -23,6 +23,7 @@ int main(int argc, char** argv) {
     register_cache_cmds(app, global, exit_code);
     register_config_cmds(app, global, exit_code);
     register_agent_cmd(app, global, exit_code);
+    register_completion_cmd(app, global, exit_code);
 
     app.require_subcommand(1);
     try {

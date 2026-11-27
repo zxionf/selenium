@@ -14,6 +14,8 @@ struct Acceptance {
     std::string verified_by;
     std::string verified_at;
     bool requires_human{false};
+    // Unknown keys from disk, preserved across read/write (forward compatibility).
+    nlohmann::json extra = nlohmann::json::object();
 };
 
 struct Step {
@@ -26,6 +28,7 @@ struct Step {
     bool requires_review{false};
     bool locked{false};
     std::string lock_reason;
+    nlohmann::json extra = nlohmann::json::object();
 };
 
 struct Task {
@@ -51,6 +54,7 @@ struct Task {
     std::string archived_git_head;
     std::string created_at;
     std::string finished_at;
+    nlohmann::json extra = nlohmann::json::object();
 };
 
 struct Line {
@@ -63,11 +67,13 @@ struct Line {
     nlohmann::json depends = nlohmann::json::array();
     std::vector<Acceptance> acceptance;
     std::vector<Task> tasks;
+    nlohmann::json extra = nlohmann::json::object();
 };
 
 struct LineRef {
     std::string id;
     nlohmann::json depends = nlohmann::json::array();
+    nlohmann::json extra = nlohmann::json::object();
 };
 
 struct Plan {
@@ -79,6 +85,7 @@ struct Plan {
     std::string approved_at;
     std::vector<Acceptance> acceptance;
     std::vector<LineRef> lines;
+    nlohmann::json extra = nlohmann::json::object();
 };
 
 struct Event {

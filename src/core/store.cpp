@@ -6,7 +6,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <sstream>
 #include <stdexcept>
@@ -26,6 +28,9 @@ namespace {
 constexpr auto kLockPoll = std::chrono::milliseconds(10);
 constexpr auto kLockTimeout = std::chrono::seconds(5);
 constexpr auto kStaleAfter = std::chrono::minutes(10);
+
+// Bumped by every entity write so the in-process snapshot can be reused.
+std::atomic<std::uint64_t> g_generation{0};
 
 nlohmann::json parse(const std::filesystem::path& path) {
     const auto content = core::fsys::read_file(path);
@@ -123,8 +128,73 @@ model::Line read_line(const Paths& paths, const std::string& plan, const std::st
 
 void write_line(const Paths& paths, const model::Line& line) {
     core::fsys::ensure_dir(paths.lines);
-    core::fsys::write_atomic(line_path(paths, line.plan, line.id),
-                             model::to_json(line).dump(2) + "\n");
+    auto data = model::to_json(line);
+    data["schema"] = 2;
+    core::fsys::write_atomic(line_path(paths, line.plan, line.id), data.dump(2) + "\n");
+    g_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::vector<model::Plan> read_plans(const Paths& paths) {
+    std::vector<model::Plan> result;
+    if (!core::fsys::exists(paths.plans)) return result;
+    for (const auto& entry : std::filesystem::directory_iterator(paths.plans)) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+        result.push_back(model::plan_from_json(parse(entry.path())));
+    }
+    std::sort(result.begin(), result.end(),
+              [](const model::Plan& left, const model::Plan& right) { return left.id < right.id; });
+    return result;
+}
+
+std::vector<model::Line> read_lines(const Paths& paths) {
+    std::vector<model::Line> result;
+    if (!core::fsys::exists(paths.lines)) return result;
+    for (const auto& entry : std::filesystem::directory_iterator(paths.lines)) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
+        result.push_back(model::line_from_json(parse(entry.path())));
+    }
+    std::sort(result.begin(), result.end(),
+              [](const model::Line& left, const model::Line& right) {
+                  return left.plan == right.plan ? left.id < right.id : left.plan < right.plan;
+              });
+    return result;
+}
+
+std::vector<model::Task> flatten_tasks(const std::vector<model::Line>& lines) {
+    std::vector<model::Task> result;
+    for (const auto& line : lines) {
+        for (const auto& task : line.tasks) result.push_back(task);
+    }
+    std::sort(result.begin(), result.end(), [](const model::Task& left, const model::Task& right) {
+        return left.uid < right.uid;
+    });
+    return result;
+}
+
+struct Snapshot {
+    std::filesystem::path root;
+    std::uint64_t generation{0};
+    bool valid{false};
+    std::vector<model::Plan> plans;
+    std::vector<model::Line> lines;
+    std::vector<model::Task> tasks;
+};
+
+Snapshot& snapshot() {
+    static Snapshot value;
+    return value;
+}
+
+void refresh_snapshot(const Paths& paths) {
+    auto& cached = snapshot();
+    const auto generation = g_generation.load(std::memory_order_relaxed);
+    if (cached.valid && cached.root == paths.root && cached.generation == generation) return;
+    cached.plans = read_plans(paths);
+    cached.lines = read_lines(paths);
+    cached.tasks = flatten_tasks(cached.lines);
+    cached.root = paths.root;
+    cached.generation = generation;
+    cached.valid = true;
 }
 
 } // namespace
@@ -239,7 +309,10 @@ void check_compatible(const Paths& paths) {
 void save_plan(const Paths& paths, const model::Plan& plan) {
     const Lock lock(paths);
     core::fsys::ensure_dir(paths.plans);
-    core::fsys::write_atomic(plan_path(paths, plan.id), model::to_json(plan).dump(2) + "\n");
+    auto data = model::to_json(plan);
+    data["schema"] = 2;
+    core::fsys::write_atomic(plan_path(paths, plan.id), data.dump(2) + "\n");
+    g_generation.fetch_add(1, std::memory_order_relaxed);
 }
 
 void save_line(const Paths& paths, const model::Line& line) {
@@ -256,40 +329,18 @@ void update_line(const Paths& paths, const std::string& plan, const std::string&
 }
 
 std::vector<model::Plan> load_plans(const Paths& paths) {
-    std::vector<model::Plan> result;
-    if (!core::fsys::exists(paths.plans)) return result;
-    for (const auto& entry : std::filesystem::directory_iterator(paths.plans)) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
-        result.push_back(model::plan_from_json(parse(entry.path())));
-    }
-    std::sort(result.begin(), result.end(),
-              [](const model::Plan& left, const model::Plan& right) { return left.id < right.id; });
-    return result;
+    refresh_snapshot(paths);
+    return snapshot().plans;
 }
 
 std::vector<model::Line> load_lines(const Paths& paths) {
-    std::vector<model::Line> result;
-    if (!core::fsys::exists(paths.lines)) return result;
-    for (const auto& entry : std::filesystem::directory_iterator(paths.lines)) {
-        if (!entry.is_regular_file() || entry.path().extension() != ".json") continue;
-        result.push_back(model::line_from_json(parse(entry.path())));
-    }
-    std::sort(result.begin(), result.end(),
-              [](const model::Line& left, const model::Line& right) {
-                  return left.plan == right.plan ? left.id < right.id : left.plan < right.plan;
-              });
-    return result;
+    refresh_snapshot(paths);
+    return snapshot().lines;
 }
 
 std::vector<model::Task> load_tasks(const Paths& paths) {
-    std::vector<model::Task> result;
-    for (const auto& line : load_lines(paths)) {
-        for (const auto& task : line.tasks) result.push_back(task);
-    }
-    std::sort(result.begin(), result.end(), [](const model::Task& left, const model::Task& right) {
-        return left.uid < right.uid;
-    });
-    return result;
+    refresh_snapshot(paths);
+    return snapshot().tasks;
 }
 
 } // namespace core::store

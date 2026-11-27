@@ -2,6 +2,7 @@
 
 #include "cli/commands.hpp"
 #include "cli/refs.hpp"
+#include "cli/spec.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/git.hpp"
@@ -597,30 +598,26 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto keep_args = std::make_shared<SelectArgs>();
-    auto* keep_cmd = task->add_subcommand("keep", "Keep a paused task and reset its skip count");
-    add_global_opts(keep_cmd, global);
+    auto* keep_cmd = cli::add_command(
+        *task, global, exit_code, "keep", "Keep a paused task and reset its skip count",
+        [keep_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, keep_args->id, keep_args->plan, keep_args->line, item)) {
+                return code;
+            }
+            item.skipped_count = 0;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.keep", task_entity(item), nullptr, 0,
+                         "reset skip count");
+            succeed(ctx, "Kept " + item.id + " (skip count reset)",
+                    {{"task", item.id}, {"skipped_count", 0}},
+                    {"sele task resume " + item.id});
+            return 0;
+        });
     keep_cmd->add_option("id", keep_args->id, "Task id")->required();
     keep_cmd->add_option("--plan", keep_args->plan, "Plan id");
     keep_cmd->add_option("--line", keep_args->line, "Line id");
-    keep_cmd->callback([&global, &exit_code, keep_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, keep_args->id, keep_args->plan, keep_args->line, item)) {
-            return;
-        }
-        item.skipped_count = 0;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.keep", task_entity(item), nullptr, 0,
-                         "reset skip count");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Kept " + item.id + " (skip count reset)",
-                {{"task", item.id}, {"skipped_count", 0}},
-                {"sele task resume " + item.id});
-    });
 
     auto resume_args = std::make_shared<SelectArgs>();
     auto* resume_cmd = task->add_subcommand("resume", "Resume a paused task");
@@ -881,28 +878,28 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto locate_args = std::make_shared<LocateArgs>();
-    auto* locate_cmd = task->add_subcommand("locate", "Locate a task file");
-    add_global_opts(locate_cmd, global);
+    auto* locate_cmd = cli::add_command(
+        *task, global, exit_code, "locate", "Locate a task file",
+        [locate_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, locate_args->id, locate_args->plan, locate_args->line,
+                           item)) {
+                return code;
+            }
+            const auto path = core::store::line_path(ctx.paths, item.plan, item.line);
+            const auto relative = std::filesystem::relative(path, ctx.paths.sele).generic_string();
+            ctx.out.print_both(util::color::id(relative),
+                               {{"task", item.id},
+                                {"uid", item.uid},
+                                {"file", relative},
+                                {"plan", item.plan},
+                                {"line", item.line}});
+            return 0;
+        });
     locate_cmd->add_option("id", locate_args->id, "Task id")->required();
     locate_cmd->add_option("--plan", locate_args->plan, "Plan id");
     locate_cmd->add_option("--line", locate_args->line, "Line id");
-    locate_cmd->callback([&global, &exit_code, locate_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, locate_args->id, locate_args->plan, locate_args->line,
-                       item)) {
-            return;
-        }
-        const auto path = core::store::line_path(ctx->paths, item.plan, item.line);
-        const auto relative =
-            std::filesystem::relative(path, ctx->paths.sele).generic_string();
-        ctx->out.print_both(util::color::id(relative),
-                            {{"task", item.id},
-                             {"uid", item.uid},
-                             {"file", relative},
-                             {"plan", item.plan},
-                             {"line", item.line}});
-    });
 
     auto reject_args = std::make_shared<FailArgs>();
     auto* reject_cmd = task->add_subcommand("reject", "Reject a pending task");
@@ -967,34 +964,29 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto status_args = std::make_shared<SelectArgs>();
-    auto* status_cmd = task->add_subcommand("status", "Show a task");
-    add_global_opts(status_cmd, global);
+    auto* status_cmd = cli::add_command(
+        *task, global, exit_code, "status", "Show a task",
+        [status_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, status_args->id, status_args->plan, status_args->line,
+                           item)) {
+                return code;
+            }
+            ctx.out.print_both("Task " + item.id + " [" + item.status + "] " + item.title,
+                               core::model::to_json(item));
+            return 0;
+        });
     status_cmd->add_option("id", status_args->id, "Task id")->required();
     status_cmd->add_option("--plan", status_args->plan, "Plan id");
     status_cmd->add_option("--line", status_args->line, "Line id");
-    status_cmd->callback([&global, &exit_code, status_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, status_args->id, status_args->plan, status_args->line,
-                       item)) {
-            return;
-        }
-        ctx->out.print_both("Task " + item.id + " [" + item.status + "] " + item.title,
-                            core::model::to_json(item));
-    });
 
     auto list_args = std::make_shared<ListArgs>();
-    auto* list_cmd = task->add_subcommand("list", "List tasks");
-    add_global_opts(list_cmd, global);
-    list_cmd->add_option("--plan", list_args->plan, "Filter by plan");
-    list_cmd->add_option("--line", list_args->line, "Filter by line");
-    list_cmd->add_option("--status", list_args->status, "Filter by status");
-    list_cmd->add_flag("--include-archived", list_args->all, "Include archived tasks");
-    list_cmd->callback([&global, &exit_code, list_args]() {
-        const auto ctx = make_context(global);
-        try {
+    auto* list_cmd = cli::add_command(
+        *task, global, exit_code, "list", "List tasks",
+        [list_args](Context& ctx) {
             nlohmann::json items = nlohmann::json::array();
-            for (const auto& item : core::store::load_tasks(ctx->paths)) {
+            for (const auto& item : core::store::load_tasks(ctx.paths)) {
                 if (!list_args->plan.empty() && item.plan != list_args->plan) continue;
                 if (!list_args->line.empty() && item.line != list_args->line) continue;
                 if (!list_args->all && item.status == core::status::kArchived) continue;
@@ -1023,11 +1015,13 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                     text << "  (skipped " << item["skipped_count"].get<int>() << ")";
                 }
             }
-            ctx->out.print_both(text.str(), {{"command", "task.list"}, {"items", items}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            ctx.out.print_both(text.str(), {{"command", "task.list"}, {"items", items}});
+            return 0;
+        });
+    list_cmd->add_option("--plan", list_args->plan, "Filter by plan");
+    list_cmd->add_option("--line", list_args->line, "Filter by line");
+    list_cmd->add_option("--status", list_args->status, "Filter by status");
+    list_cmd->add_flag("--include-archived", list_args->all, "Include archived tasks");
 
     auto move_args = std::make_shared<MoveArgs>();
     auto* move_cmd = task->add_subcommand("move", "Move a task to another line");
@@ -1086,64 +1080,54 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto archive_args = std::make_shared<SelectArgs>();
-    auto* archive_cmd = task->add_subcommand("archive", "Archive a done task");
-    add_global_opts(archive_cmd, global);
+    auto* archive_cmd = cli::add_command(
+        *task, global, exit_code, "archive", "Archive a done task",
+        [archive_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, archive_args->id, archive_args->plan, archive_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kArchived)) return code;
+            item.status = core::status::kArchived;
+            item.archived_at = core::model::now_utc();
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.archive", task_entity(item),
+                         core::status::kDone, item.status, archive_args->reason);
+            succeed(ctx, "Archived " + item.id, {{"task", item.id}, {"status", item.status}});
+            return 0;
+        });
     archive_cmd->add_option("id", archive_args->id, "Task id")->required();
     archive_cmd->add_option("--plan", archive_args->plan, "Plan id");
     archive_cmd->add_option("--line", archive_args->line, "Line id");
     archive_cmd->add_option("--reason", archive_args->reason, "Decision reason")
         ->default_val("archive task");
-    archive_cmd->callback([&global, &exit_code, archive_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, archive_args->id, archive_args->plan, archive_args->line,
-                       item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kArchived)) return;
-        item.status = core::status::kArchived;
-        item.archived_at = core::model::now_utc();
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.archive", task_entity(item),
-                         core::status::kDone,
-                         item.status, archive_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Archived " + item.id, {{"task", item.id}, {"status", item.status}});
-    });
 
     auto revive_args = std::make_shared<SelectArgs>();
-    auto* revive_cmd = task->add_subcommand("revive", "Revive an archived task");
-    add_global_opts(revive_cmd, global);
+    auto* revive_cmd = cli::add_command(
+        *task, global, exit_code, "revive", "Revive an archived task",
+        [revive_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, revive_args->id, revive_args->plan, revive_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kTodo)) return code;
+            item.status = core::status::kTodo;
+            item.archived_at.clear();
+            item.archived_git_head.clear();
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.revive", task_entity(item),
+                         core::status::kArchived, item.status, revive_args->reason);
+            succeed(ctx, "Revived " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task start " + item.id});
+            return 0;
+        });
     revive_cmd->add_option("id", revive_args->id, "Task id")->required();
     revive_cmd->add_option("--plan", revive_args->plan, "Plan id");
     revive_cmd->add_option("--line", revive_args->line, "Line id");
     revive_cmd->add_option("--reason", revive_args->reason, "Decision reason")
         ->default_val("revive task");
-    revive_cmd->callback([&global, &exit_code, revive_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, revive_args->id, revive_args->plan, revive_args->line,
-                       item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kTodo)) return;
-        item.status = core::status::kTodo;
-        item.archived_at.clear();
-        item.archived_git_head.clear();
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.revive", task_entity(item),
-                         core::status::kArchived,
-                         item.status, revive_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Revived " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele task start " + item.id});
-    });
 }

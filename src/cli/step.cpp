@@ -61,6 +61,35 @@ core::model::Step* find_step(core::model::Task& task, const std::string& id) {
     return nullptr;
 }
 
+bool load_task_or_current(Context& ctx, int& exit_code, const std::string& id,
+                          const std::string& plan, const std::string& line,
+                          core::model::Task& out) {
+    if (!id.empty()) return load_task(ctx, exit_code, id, plan, line, out);
+    return load_current_task(ctx, exit_code, out);
+}
+
+core::model::Step* first_step_with_status(core::model::Task& task, const std::string& status) {
+    for (auto& step : task.steps) {
+        if (step.status == status) return &step;
+    }
+    return nullptr;
+}
+
+// Returns the single in_progress step, preferring task.current_step.
+core::model::Step* active_step(core::model::Task& task) {
+    if (!task.current_step.empty()) {
+        auto* step = find_step(task, task.current_step);
+        if (step != nullptr && step->status == "in_progress") return step;
+    }
+    core::model::Step* found = nullptr;
+    for (auto& step : task.steps) {
+        if (step.status != "in_progress") continue;
+        if (found != nullptr) return nullptr;
+        found = &step;
+    }
+    return found;
+}
+
 std::string next_step_id(const core::model::Task& task) {
     int highest = 0;
     for (const auto& step : task.steps) {
@@ -300,15 +329,17 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto start_args = std::make_shared<StepArgs>();
     auto* start_cmd = step->add_subcommand("start", "Start a step");
     add_global_opts(start_cmd, global);
-    start_cmd->add_option("task", start_args->task, "Task id")->required();
-    start_cmd->add_option("step", start_args->step, "Step id")->required();
+    start_cmd->add_option("task", start_args->task,
+                          "Task id (defaults to the current in-progress task)");
+    start_cmd->add_option("step", start_args->step,
+                          "Step id (defaults to the first todo step)");
     start_cmd->add_option("--plan", start_args->plan, "Plan id");
     start_cmd->add_option("--line", start_args->line, "Line id");
     start_cmd->callback([&global, &exit_code, start_args]() {
         const auto ctx = make_context(global);
         core::model::Task task;
-        if (!load_task(*ctx, exit_code, start_args->task, start_args->plan, start_args->line,
-                       task)) {
+        if (!load_task_or_current(*ctx, exit_code, start_args->task, start_args->plan,
+                                  start_args->line, task)) {
             return;
         }
         if (task.status != "in_progress") {
@@ -316,7 +347,18 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Task " + task.id + " is " + task.status + ", expected in_progress");
             return;
         }
-        auto* item = find_step(task, start_args->step);
+        core::model::Step* item = nullptr;
+        if (start_args->step.empty()) {
+            item = first_step_with_status(task, "todo");
+            if (item == nullptr) {
+                fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
+                     "Task " + task.id + " has no todo step",
+                     "Add one with: sele step add " + task.id + " \"<title>\"");
+                return;
+            }
+        } else {
+            item = find_step(task, start_args->step);
+        }
         if (item == nullptr) {
             fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + start_args->step);
             return;
@@ -351,17 +393,31 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto done_args = std::make_shared<DoneArgs>();
     auto* done_cmd = step->add_subcommand("done", "Finish a step");
     add_global_opts(done_cmd, global);
-    done_cmd->add_option("task", done_args->task, "Task id")->required();
-    done_cmd->add_option("step", done_args->step, "Step id")->required();
+    done_cmd->add_option("task", done_args->task,
+                         "Task id (defaults to the current in-progress task)");
+    done_cmd->add_option("step", done_args->step,
+                         "Step id (defaults to the current in-progress step)");
     done_cmd->add_option("--plan", done_args->plan, "Plan id");
     done_cmd->add_option("--line", done_args->line, "Line id");
     done_cmd->callback([&global, &exit_code, done_args]() {
         const auto ctx = make_context(global);
         core::model::Task task;
-        if (!load_task(*ctx, exit_code, done_args->task, done_args->plan, done_args->line, task)) {
+        if (!load_task_or_current(*ctx, exit_code, done_args->task, done_args->plan,
+                                  done_args->line, task)) {
             return;
         }
-        auto* item = find_step(task, done_args->step);
+        core::model::Step* item = nullptr;
+        if (done_args->step.empty()) {
+            item = active_step(task);
+            if (item == nullptr) {
+                fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
+                     "No step is in progress in task " + task.id,
+                     "Pass a step id, or run sele step list " + task.id);
+                return;
+            }
+        } else {
+            item = find_step(task, done_args->step);
+        }
         if (item == nullptr) {
             fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + done_args->step);
             return;
@@ -913,13 +969,15 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto list_args = std::make_shared<ListArgs>();
     auto* list_cmd = step->add_subcommand("list", "List steps of a task");
     add_global_opts(list_cmd, global);
-    list_cmd->add_option("task", list_args->task, "Task id")->required();
+    list_cmd->add_option("task", list_args->task,
+                         "Task id (defaults to the current in-progress task)");
     list_cmd->add_option("--plan", list_args->plan, "Plan id");
     list_cmd->add_option("--line", list_args->line, "Line id");
     list_cmd->callback([&global, &exit_code, list_args]() {
         const auto ctx = make_context(global);
         core::model::Task task;
-        if (!load_task(*ctx, exit_code, list_args->task, list_args->plan, list_args->line, task)) {
+        if (!load_task_or_current(*ctx, exit_code, list_args->task, list_args->plan,
+                                  list_args->line, task)) {
             return;
         }
         nlohmann::json items = nlohmann::json::array();

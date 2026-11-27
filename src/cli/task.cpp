@@ -190,11 +190,19 @@ struct UpdateTaskArgs {
 
 bool find_line_by_id(Context& ctx, int& exit_code, const std::string& plan,
                      const std::string& line_id, core::model::Line& out) {
+    const std::string effective_plan = plan.empty() ? context_value(ctx.paths, "plan") : plan;
+    const std::string effective_line =
+        line_id.empty() ? context_value(ctx.paths, "line") : line_id;
+    if (effective_line.empty()) {
+        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "No line selected",
+             "Pass --line <id>, or run sele line switch <plan>.<line>");
+        return false;
+    }
     std::vector<core::model::Line> matches;
     try {
         for (const auto& line : core::store::load_lines(ctx.paths)) {
-            if (line.id != line_id) continue;
-            if (!plan.empty() && line.plan != plan) continue;
+            if (line.id != effective_line) continue;
+            if (!effective_plan.empty() && line.plan != effective_plan) continue;
             matches.push_back(line);
         }
     } catch (const std::exception& error) {
@@ -202,11 +210,17 @@ bool find_line_by_id(Context& ctx, int& exit_code, const std::string& plan,
         return false;
     }
     if (matches.empty()) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Line not found: " + line_id);
+        const std::string qualified = effective_plan.empty()
+                                          ? effective_line
+                                          : effective_plan + "." + effective_line;
+        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Line not found: " + qualified,
+             "Run sele line list" +
+                 (effective_plan.empty() ? std::string() : " --plan " + effective_plan));
         return false;
     }
     if (matches.size() > 1) {
-        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Line id is ambiguous; pass --plan");
+        fail(ctx, exit_code, exit_codes::USAGE_ERROR,
+             "Line id is ambiguous; pass --plan or run sele line switch <plan>.<line>");
         return false;
     }
     out = matches.front();
@@ -303,7 +317,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* add_cmd = task->add_subcommand("add", "Add a task to an active line");
     add_global_opts(add_cmd, global);
     add_cmd->add_option("title", add_args->title, "Task title")->required();
-    add_cmd->add_option("--line", add_args->line, "Line id")->required();
+    add_cmd->add_option("--line", add_args->line, "Line id (defaults to context)");
     add_cmd->add_option("--plan", add_args->plan, "Plan id");
     add_cmd->add_option("--modules", add_args->modules, "Allowed modules")
         ->delimiter(',');
@@ -376,7 +390,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* insert_cmd = task->add_subcommand("insert", "Insert a task relative to another task");
     add_global_opts(insert_cmd, global);
     insert_cmd->add_option("title", insert_args->title, "Task title")->required();
-    insert_cmd->add_option("--line", insert_args->line, "Line id")->required();
+    insert_cmd->add_option("--line", insert_args->line, "Line id (defaults to context)");
     insert_cmd->add_option("--plan", insert_args->plan, "Plan id");
     insert_cmd->add_option("--after", insert_args->after, "Insert after this task id");
     insert_cmd->add_option("--before", insert_args->before, "Insert before this task id");
@@ -574,7 +588,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto pause_args = std::make_shared<PauseArgs>();
     auto* pause_cmd = task->add_subcommand("pause", "Pause an in-progress task");
     add_global_opts(pause_cmd, global);
-    pause_cmd->add_option("id", pause_args->id, "Task id")->required();
+    pause_cmd->add_option("id", pause_args->id,
+                          "Task id (defaults to the current in-progress task)");
     pause_cmd->add_option("--plan", pause_args->plan, "Plan id");
     pause_cmd->add_option("--line", pause_args->line, "Line id");
     pause_cmd->add_option("--reason", pause_args->reason, "Pause reason")->required();
@@ -582,7 +597,10 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     pause_cmd->callback([&global, &exit_code, pause_args]() {
         const auto ctx = make_context(global);
         core::model::Task item;
-        if (!find_task(*ctx, exit_code, pause_args->id, pause_args->plan, pause_args->line, item)) {
+        if (pause_args->id.empty()) {
+            if (!load_current_task(*ctx, exit_code, item)) return;
+        } else if (!find_task(*ctx, exit_code, pause_args->id, pause_args->plan,
+                              pause_args->line, item)) {
             return;
         }
         if (!transition_task(*ctx, exit_code, item, "paused")) return;
@@ -661,13 +679,17 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto done_args = std::make_shared<SelectArgs>();
     auto* done_cmd = task->add_subcommand("done", "Finish a task");
     add_global_opts(done_cmd, global);
-    done_cmd->add_option("id", done_args->id, "Task id")->required();
+    done_cmd->add_option("id", done_args->id,
+                         "Task id (defaults to the current in-progress task)");
     done_cmd->add_option("--plan", done_args->plan, "Plan id");
     done_cmd->add_option("--line", done_args->line, "Line id");
     done_cmd->callback([&global, &exit_code, done_args]() {
         const auto ctx = make_context(global);
         core::model::Task item;
-        if (!find_task(*ctx, exit_code, done_args->id, done_args->plan, done_args->line, item)) {
+        if (done_args->id.empty()) {
+            if (!load_current_task(*ctx, exit_code, item)) return;
+        } else if (!find_task(*ctx, exit_code, done_args->id, done_args->plan, done_args->line,
+                              item)) {
             return;
         }
         if (!transition_task(*ctx, exit_code, item, "done")) return;

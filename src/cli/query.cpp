@@ -24,13 +24,7 @@
 namespace {
 
 std::string context_plan(const core::store::Paths& paths) {
-    if (!core::fsys::exists(paths.context)) return "";
-    try {
-        const auto value = nlohmann::json::parse(core::fsys::read_file(paths.context));
-        return value.value("plan", "");
-    } catch (...) {
-        return "";
-    }
+    return context_value(paths, "plan");
 }
 
 bool task_ready(const core::model::Task& task, const std::vector<core::model::Plan>& plans,
@@ -538,13 +532,36 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 }
                 if (task.uid.empty()) problems.push_back("task " + task.id + " has empty uid");
             }
+            std::vector<core::model::Event> events;
             try {
-                core::event::load(ctx->paths);
+                events = core::event::load(ctx->paths);
             } catch (const std::exception& error) {
                 problems.push_back(std::string("event log: ") + error.what());
             }
 
+            // A task that was written by a revision-aware save must have at
+            // least one event (creation or transition). rev == 0 marks data
+            // from before revision tracking, which we cannot assert on.
+            std::set<std::string> logged_uids;
+            for (const auto& event : events) {
+                if (!event.entity.is_object()) continue;
+                const auto uid = event.entity.value("uid", "");
+                if (!uid.empty()) logged_uids.insert(uid);
+            }
+            for (const auto& task : tasks) {
+                if (task.rev == 0) continue;
+                if (logged_uids.count(task.uid) != 0) continue;
+                problems.push_back("task " + task.id + " (rev " +
+                                   std::to_string(task.rev) +
+                                   ") has no event in log.jsonl; the log may be incomplete");
+            }
+
             const auto index_file = ctx->paths.cache / "index.json";
+            const auto lock_dir = ctx->paths.cache / "sele.lock";
+            if (core::fsys::exists(lock_dir)) {
+                problems.push_back("lock directory present: " + lock_dir.string() +
+                                   " (another sele may be running; remove it if stale)");
+            }
             if (core::fsys::exists(index_file)) {
                 try {
                     const auto index = nlohmann::json::parse(core::fsys::read_file(index_file));

@@ -11,23 +11,24 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace core::git {
 
 namespace {
-
-std::string quote(const std::string& value) {
-    std::string out = "'";
-    for (const char character : value) {
-        if (character == '\'') {
-            out += "'\\''";
-        } else {
-            out += character;
-        }
-    }
-    out += "'";
-    return out;
-}
 
 std::string trim(std::string value) {
     while (!value.empty() &&
@@ -49,29 +50,169 @@ std::vector<std::string> lines(const std::string& value) {
 
 } // namespace
 
-bool present(const std::filesystem::path& root) {
-    return core::fsys::exists(root / ".git");
+namespace {
+
+#if defined(_WIN32)
+
+std::wstring widen(const std::string& value) {
+    if (value.empty()) return std::wstring();
+    const int size = MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+                                         nullptr, 0);
+    if (size <= 0) return std::wstring();
+    std::wstring result(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), result.data(),
+                        size);
+    return result;
 }
 
-Result run(const std::filesystem::path& root, const std::vector<std::string>& args) {
-    std::string command = "git -C " + quote(root.string());
-    for (const auto& arg : args) command += " " + quote(arg);
-    command += " 2>/dev/null";
+// Windows command-line quoting (see CreateProcessW / CommandLineToArgvW rules).
+std::wstring quote_arg(const std::wstring& value) {
+    if (value.empty()) return L"\"\"";
+    if (value.find_first_of(L" \t\n\v\"") == std::wstring::npos) return value;
 
+    std::wstring result = L"\"";
+    std::size_t backslashes = 0;
+    for (const wchar_t character : value) {
+        if (character == L'\\') {
+            ++backslashes;
+            continue;
+        }
+        if (character == L'"') {
+            result.append(backslashes * 2 + 1, L'\\');
+            result.push_back(L'"');
+        } else {
+            result.append(backslashes, L'\\');
+            result.push_back(character);
+        }
+        backslashes = 0;
+    }
+    result.append(backslashes * 2, L'\\');
+    result.push_back(L'"');
+    return result;
+}
+
+Result run_process(const std::filesystem::path& root, const std::vector<std::string>& args) {
     Result result;
-    FILE* pipe = popen(command.c_str(), "r");
-    if (pipe == nullptr) {
+
+    SECURITY_ATTRIBUTES attributes{};
+    attributes.nLength = sizeof(attributes);
+    attributes.bInheritHandle = TRUE;
+    HANDLE read_pipe = nullptr;
+    HANDLE write_pipe = nullptr;
+    if (CreatePipe(&read_pipe, &write_pipe, &attributes, 0) == 0) {
         result.code = 1;
         return result;
     }
-    std::array<char, 4096> buffer{};
-    while (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
-        result.output += buffer.data();
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+    std::wstring command = L"git -C " + quote_arg(widen(root.string()));
+    for (const auto& arg : args) command += L" " + quote_arg(widen(arg));
+    std::vector<wchar_t> mutable_command(command.begin(), command.end());
+    mutable_command.push_back(L'\0');
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdOutput = write_pipe;
+    startup.hStdError = write_pipe;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION process{};
+    const BOOL started =
+        CreateProcessW(nullptr, mutable_command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+                       nullptr, nullptr, &startup, &process);
+    CloseHandle(write_pipe);
+    if (started == 0) {
+        CloseHandle(read_pipe);
+        result.code = 1;
+        return result;
     }
-    const int status = pclose(pipe);
-    result.code = status == 0 ? 0 : 1;
+    CloseHandle(process.hThread);
+
+    std::array<char, 4096> buffer{};
+    DWORD read = 0;
+    while (ReadFile(read_pipe, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr) !=
+               0 &&
+           read > 0) {
+        result.output.append(buffer.data(), read);
+    }
+    WaitForSingleObject(process.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(process.hProcess, &code);
+    CloseHandle(process.hProcess);
+    CloseHandle(read_pipe);
+
+    result.code = static_cast<int>(code);
     result.output = trim(result.output);
     return result;
+}
+
+#else
+
+Result run_process(const std::filesystem::path& root, const std::vector<std::string>& args) {
+    Result result;
+
+    int pipe_fds[2] = {-1, -1};
+    if (pipe(pipe_fds) != 0) {
+        result.code = 1;
+        return result;
+    }
+
+    std::vector<std::string> storage;
+    storage.reserve(args.size() + 3);
+    storage.emplace_back("git");
+    storage.emplace_back("-C");
+    storage.push_back(root.string());
+    storage.insert(storage.end(), args.begin(), args.end());
+
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1);
+    for (auto& item : storage) argv.push_back(item.data());
+    argv.push_back(nullptr);
+
+    const pid_t pid = fork();
+    if (pid < 0) {
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+        result.code = 1;
+        return result;
+    }
+    if (pid == 0) {
+        close(pipe_fds[0]);
+        dup2(pipe_fds[1], STDOUT_FILENO);
+        dup2(pipe_fds[1], STDERR_FILENO);
+        close(pipe_fds[1]);
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+
+    close(pipe_fds[1]);
+    std::array<char, 4096> buffer{};
+    ssize_t read = 0;
+    while ((read = ::read(pipe_fds[0], buffer.data(), buffer.size())) > 0) {
+        result.output.append(buffer.data(), static_cast<std::size_t>(read));
+    }
+    close(pipe_fds[0]);
+
+    int status = 0;
+    if (waitpid(pid, &status, 0) == pid && WIFEXITED(status)) {
+        result.code = WEXITSTATUS(status);
+    } else {
+        result.code = 1;
+    }
+    result.output = trim(result.output);
+    return result;
+}
+
+#endif
+
+} // namespace
+
+Result run(const std::filesystem::path& root, const std::vector<std::string>& args) {
+    return run_process(root, args);
+}
+
+bool present(const std::filesystem::path& root) {
+    return core::fsys::exists(root / ".git");
 }
 
 std::string head(const store::Paths& paths) {

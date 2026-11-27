@@ -6,11 +6,26 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <sstream>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
+
+#if defined(_WIN32)
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace core::store {
 
 namespace {
+
+constexpr auto kLockPoll = std::chrono::milliseconds(10);
+constexpr auto kLockTimeout = std::chrono::seconds(5);
+constexpr auto kStaleAfter = std::chrono::minutes(10);
 
 nlohmann::json parse(const std::filesystem::path& path) {
     const auto content = core::fsys::read_file(path);
@@ -20,6 +35,96 @@ nlohmann::json parse(const std::filesystem::path& path) {
     } catch (const std::exception& error) {
         throw std::runtime_error("Invalid JSON in " + path.string() + ": " + error.what());
     }
+}
+
+int process_id() {
+#if defined(_WIN32)
+    return _getpid();
+#else
+    return static_cast<int>(getpid());
+#endif
+}
+
+// Exclusive cross-process lock built on an atomically created directory.
+// Writers are serialized; readers rely on atomic rename and never take it.
+class Lock {
+public:
+    explicit Lock(const Paths& paths) : dir_(paths.cache / "sele.lock") {
+        core::fsys::ensure_dir(paths.cache);
+        const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
+        while (true) {
+            std::error_code ec;
+            if (std::filesystem::create_directory(dir_, ec)) {
+                write_owner();
+                return;
+            }
+            if (ec && !core::fsys::exists(dir_)) {
+                throw std::runtime_error("Cannot create lock " + dir_.string() + ": " +
+                                         ec.message());
+            }
+            if (stale()) {
+                std::error_code ignored;
+                std::filesystem::remove_all(dir_, ignored);
+                continue;
+            }
+            if (std::chrono::steady_clock::now() >= deadline) {
+                throw std::runtime_error("Timed out waiting for .sele lock held by " + owner() +
+                                         "; remove " + dir_.string() + " if it is stale");
+            }
+            std::this_thread::sleep_for(kLockPoll);
+        }
+    }
+
+    ~Lock() {
+        std::error_code ignored;
+        std::filesystem::remove_all(dir_, ignored);
+    }
+
+    Lock(const Lock&) = delete;
+    Lock& operator=(const Lock&) = delete;
+
+private:
+    void write_owner() const {
+        try {
+            core::fsys::write_atomic(dir_ / "owner",
+                                     std::to_string(process_id()) + "\n" +
+                                         model::now_utc() + "\n");
+        } catch (...) {
+            // The lock itself is valid; missing owner info only degrades messages.
+        }
+    }
+
+    std::string owner() const {
+        const auto text = core::fsys::read_file(dir_ / "owner");
+        std::istringstream stream(text);
+        std::string pid;
+        std::string stamp;
+        std::getline(stream, pid);
+        std::getline(stream, stamp);
+        if (pid.empty()) return "unknown owner";
+        return "pid " + pid + (stamp.empty() ? std::string() : " at " + stamp);
+    }
+
+    bool stale() const {
+        const auto owner_file = dir_ / "owner";
+        const auto target = core::fsys::exists(owner_file) ? owner_file : dir_;
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(target, ec);
+        if (ec) return false;
+        return std::filesystem::file_time_type::clock::now() - stamp > kStaleAfter;
+    }
+
+    std::filesystem::path dir_;
+};
+
+model::Line read_line(const Paths& paths, const std::string& plan, const std::string& id) {
+    return model::line_from_json(parse(line_path(paths, plan, id)));
+}
+
+void write_line(const Paths& paths, const model::Line& line) {
+    core::fsys::ensure_dir(paths.lines);
+    core::fsys::write_atomic(line_path(paths, line.plan, line.id),
+                             model::to_json(line).dump(2) + "\n");
 }
 
 } // namespace
@@ -66,22 +171,38 @@ std::filesystem::path line_path(const Paths& paths, const std::string& plan,
 }
 
 void save_task(const Paths& paths, const model::Task& task) {
-    const auto path = line_path(paths, task.plan, task.line);
+    const Lock lock(paths);
     model::Line line;
     try {
-        line = model::line_from_json(parse(path));
+        line = read_line(paths, task.plan, task.line);
     } catch (const std::exception&) {
-        throw std::runtime_error("Line not found for task " + task.id + ": " + path.string());
+        throw std::runtime_error("Line not found for task " + task.id + ": " +
+                                 line_path(paths, task.plan, task.line).string());
     }
+
     bool found = false;
     for (auto& existing : line.tasks) {
         if (existing.uid != task.uid) continue;
-        existing = task;
+        if (existing.rev != task.rev) {
+            throw std::runtime_error(
+                "Task " + task.id + " was modified concurrently (rev " +
+                std::to_string(existing.rev) + " on disk, " + std::to_string(task.rev) +
+                " loaded); reload and retry");
+        }
+        auto updated = task;
+        updated.rev = existing.rev + 1;
+        existing = updated;
         found = true;
+        break;
     }
-    if (!found) line.tasks.push_back(task);
-    save_line(paths, line);
+    if (!found) {
+        auto created = task;
+        created.rev = 1;
+        line.tasks.push_back(created);
+    }
+    write_line(paths, line);
 }
+
 void check_compatible(const Paths& paths) {
     if (!core::fsys::exists(paths.sele)) return;
 
@@ -116,16 +237,23 @@ void check_compatible(const Paths& paths) {
 }
 
 void save_plan(const Paths& paths, const model::Plan& plan) {
+    const Lock lock(paths);
     core::fsys::ensure_dir(paths.plans);
     core::fsys::write_atomic(plan_path(paths, plan.id), model::to_json(plan).dump(2) + "\n");
 }
 
 void save_line(const Paths& paths, const model::Line& line) {
-    core::fsys::ensure_dir(paths.lines);
-    core::fsys::write_atomic(line_path(paths, line.plan, line.id),
-                             model::to_json(line).dump(2) + "\n");
+    const Lock lock(paths);
+    write_line(paths, line);
 }
 
+void update_line(const Paths& paths, const std::string& plan, const std::string& line,
+                 const std::function<void(model::Line&)>& mutator) {
+    const Lock lock(paths);
+    auto value = read_line(paths, plan, line);
+    mutator(value);
+    write_line(paths, value);
+}
 
 std::vector<model::Plan> load_plans(const Paths& paths) {
     std::vector<model::Plan> result;

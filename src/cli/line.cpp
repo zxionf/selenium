@@ -40,10 +40,37 @@ bool load_plan(Context& ctx, int& exit_code, const std::string& id, core::model:
 
 bool load_line(Context& ctx, int& exit_code, const std::string& plan, const std::string& id,
                core::model::Line& out) {
-    const auto path = core::store::line_path(ctx.paths, plan, id);
+    const std::string effective = plan.empty() ? context_value(ctx.paths, "plan") : plan;
+    if (effective.empty()) {
+        std::vector<core::model::Line> matches;
+        try {
+            for (const auto& line : core::store::load_lines(ctx.paths)) {
+                if (line.id == id) matches.push_back(line);
+            }
+        } catch (const std::exception& error) {
+            fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
+            return false;
+        }
+        if (matches.size() == 1) {
+            out = matches.front();
+            return true;
+        }
+        if (matches.size() > 1) {
+            fail(ctx, exit_code, exit_codes::USAGE_ERROR,
+                 "Line id is ambiguous across plans: " + id,
+                 "Pass --plan, or run sele line switch <plan>.<line>");
+            return false;
+        }
+        fail(ctx, exit_code, exit_codes::USAGE_ERROR, "Line not found: " + id,
+             "Run sele line list to see available lines");
+        return false;
+    }
+
+    const auto path = core::store::line_path(ctx.paths, effective, id);
     if (!core::fsys::exists(path)) {
         fail(ctx, exit_code, exit_codes::USAGE_ERROR,
-             "Line not found: " + plan + "." + id);
+             "Line not found: " + effective + "." + id,
+             "Run sele line list --plan " + effective);
         return false;
     }
     try {
@@ -226,7 +253,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* activate_cmd = line->add_subcommand("activate", "Activate a draft line");
     add_global_opts(activate_cmd, global);
     activate_cmd->add_option("id", activate_args->id, "Line id")->required();
-    activate_cmd->add_option("--plan", activate_args->plan, "Plan id")->required();
+    activate_cmd->add_option("--plan", activate_args->plan, "Plan id (defaults to context)");
     activate_cmd->add_option("--reason", activate_args->reason, "Decision reason");
     activate_cmd->callback([&global, &exit_code, activate_args]() {
         const auto ctx = make_context(global);
@@ -309,7 +336,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* status_cmd = line->add_subcommand("status", "Show a line and its tasks");
     add_global_opts(status_cmd, global);
     status_cmd->add_option("id", status_args->id, "Line id")->required();
-    status_cmd->add_option("--plan", status_args->plan, "Plan id")->required();
+    status_cmd->add_option("--plan", status_args->plan, "Plan id (defaults to context)");
     status_cmd->callback([&global, &exit_code, status_args]() {
         const auto ctx = make_context(global);
         core::model::Line item;
@@ -339,7 +366,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* done_cmd = line->add_subcommand("done", "Mark an active line done");
     add_global_opts(done_cmd, global);
     done_cmd->add_option("id", done_args->id, "Line id")->required();
-    done_cmd->add_option("--plan", done_args->plan, "Plan id")->required();
+    done_cmd->add_option("--plan", done_args->plan, "Plan id (defaults to context)");
     done_cmd->add_option("--reason", done_args->reason, "Decision reason");
     done_cmd->callback([&global, &exit_code, done_args]() {
         const auto ctx = make_context(global);
@@ -383,7 +410,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* block_cmd = line->add_subcommand("block", "Block a line");
     add_global_opts(block_cmd, global);
     block_cmd->add_option("id", block_args->id, "Line id")->required();
-    block_cmd->add_option("--plan", block_args->plan, "Plan id")->required();
+    block_cmd->add_option("--plan", block_args->plan, "Plan id (defaults to context)");
     block_cmd->add_option("--reason", block_args->reason, "Block reason")->required();
     block_cmd->callback([&global, &exit_code, block_args]() {
         const auto ctx = make_context(global);
@@ -407,7 +434,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* unblock_cmd = line->add_subcommand("unblock", "Unblock a line");
     add_global_opts(unblock_cmd, global);
     unblock_cmd->add_option("id", unblock_args->id, "Line id")->required();
-    unblock_cmd->add_option("--plan", unblock_args->plan, "Plan id")->required();
+    unblock_cmd->add_option("--plan", unblock_args->plan, "Plan id (defaults to context)");
     unblock_cmd->callback([&global, &exit_code, unblock_args]() {
         const auto ctx = make_context(global);
         core::model::Line item;
@@ -430,7 +457,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* abandon_cmd = line->add_subcommand("abandon", "Abandon a line");
     add_global_opts(abandon_cmd, global);
     abandon_cmd->add_option("id", abandon_args->id, "Line id")->required();
-    abandon_cmd->add_option("--plan", abandon_args->plan, "Plan id")->required();
+    abandon_cmd->add_option("--plan", abandon_args->plan, "Plan id (defaults to context)");
     abandon_cmd->add_option("--reason", abandon_args->reason, "Abandon reason")->required();
     abandon_cmd->callback([&global, &exit_code, abandon_args]() {
         const auto ctx = make_context(global);
@@ -485,7 +512,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* verify_cmd = line->add_subcommand("verify", "Verify a line acceptance point");
     add_global_opts(verify_cmd, global);
     verify_cmd->add_option("id", verify_args->id, "Line id")->required();
-    verify_cmd->add_option("--plan", verify_args->plan, "Plan id")->required();
+    verify_cmd->add_option("--plan", verify_args->plan, "Plan id (defaults to context)");
     verify_cmd->add_option("acceptance", verify_args->acceptance, "Acceptance id")->required();
     verify_cmd->add_option("--by", verify_args->by, "Verifier identity")->default_val("human");
     verify_cmd->callback([&global, &exit_code, verify_args]() {
@@ -524,7 +551,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* dep_add_cmd = line->add_subcommand("dep-add", "Add a line dependency");
     add_global_opts(dep_add_cmd, global);
     dep_add_cmd->add_option("id", dep_add_args->id, "Line id")->required();
-    dep_add_cmd->add_option("--plan", dep_add_args->plan, "Plan id")->required();
+    dep_add_cmd->add_option("--plan", dep_add_args->plan, "Plan id (defaults to context)");
     dep_add_cmd->add_option("--type", dep_add_args->type, "Dependency type: line|task")
         ->default_val("line")
         ->check(CLI::IsMember({"line", "task"}));
@@ -586,7 +613,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* dep_remove_cmd = line->add_subcommand("dep-remove", "Remove a line dependency");
     add_global_opts(dep_remove_cmd, global);
     dep_remove_cmd->add_option("id", dep_remove_args->id, "Line id")->required();
-    dep_remove_cmd->add_option("--plan", dep_remove_args->plan, "Plan id")->required();
+    dep_remove_cmd->add_option("--plan", dep_remove_args->plan, "Plan id (defaults to context)");
     dep_remove_cmd->add_option("--target", dep_remove_args->target, "Target line id")->required();
     dep_remove_cmd->callback([&global, &exit_code, dep_remove_args]() {
         const auto ctx = make_context(global);

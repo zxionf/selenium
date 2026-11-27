@@ -14,15 +14,6 @@
 
 namespace {
 
-std::string context_value(const core::store::Paths& paths, const char* key) {
-    if (!core::fsys::exists(paths.context)) return "";
-    try {
-        return nlohmann::json::parse(core::fsys::read_file(paths.context)).value(key, "");
-    } catch (...) {
-        return "";
-    }
-}
-
 struct AgentArgs {
     std::string plan;
     std::string line;

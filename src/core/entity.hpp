@@ -39,6 +39,8 @@ struct Task {
     std::string review_policy{"mixed"};
     std::string current_step;
     int skipped_count{0};
+    // Incremented on every successful save; used to reject stale writers.
+    int rev{0};
     std::vector<std::string> modules;
     nlohmann::json depends = nlohmann::json::array();
     std::vector<Acceptance> acceptance;

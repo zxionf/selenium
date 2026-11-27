@@ -14,6 +14,8 @@
 struct GlobalOptions {
     std::string root{"."};
     std::string output{"text"};
+    // Empty means "use .sele/config.json"; CLI11 fills it only when passed.
+    std::string color;
 };
 
 void add_global_opts(CLI::App* app, GlobalOptions& options);
@@ -37,6 +39,12 @@ struct TaskRef {
 TaskRef parse_task_ref(const std::string& raw, const std::string& plan, const std::string& line);
 
 std::vector<std::string> split_csv(const std::string& value);
+
+// Reads a string field from cache/context.json; empty when absent or invalid.
+std::string context_value(const core::store::Paths& paths, const char* key);
+
+// Loads the single in_progress task, or fails with a next-step suggestion.
+bool load_current_task(Context& ctx, int& exit_code, core::model::Task& out);
 
 // Stable dependency-first order; cycles fall back in place.
 std::vector<core::model::Task> topo_sort(std::vector<core::model::Task> tasks);

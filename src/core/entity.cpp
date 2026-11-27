@@ -79,6 +79,7 @@ nlohmann::json to_json(const Task& value) {
             {"current_step", value.current_step.empty() ? nlohmann::json(nullptr)
                                                         : nlohmann::json(value.current_step)},
             {"skipped_count", value.skipped_count},
+            {"rev", value.rev},
             {"modules", value.modules},
             {"depends", value.depends},
             {"acceptance", acceptance},
@@ -181,6 +182,10 @@ Task task_from_json(const nlohmann::json& value) {
     if (const auto found = value.find("skipped_count"); found != value.end() &&
         found->is_number_integer()) {
         result.skipped_count = found->get<int>();
+    }
+    if (const auto found = value.find("rev"); found != value.end() &&
+        found->is_number_integer()) {
+        result.rev = found->get<int>();
     }
     if (const auto found = value.find("modules"); found != value.end() && found->is_array()) {
         result.modules = found->get<std::vector<std::string>>();

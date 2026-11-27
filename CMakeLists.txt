@@ -50,6 +50,22 @@ if(SELE_SHARED_DEPS)
     target_include_directories(nlohmann_json_shared PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 endif()
 
+add_library(sele_core STATIC
+    src/core/git.cpp
+    src/core/config.cpp
+    src/core/entity.cpp
+    src/core/event.cpp
+    src/core/fs.cpp
+    src/core/hash.cpp
+    src/core/id.cpp
+    src/core/state.cpp
+    src/core/store.cpp
+    src/util/output.cpp
+    src/util/color.cpp
+)
+
+target_include_directories(sele_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
 add_executable(sele
     src/main.cpp
     src/cli/common.cpp
@@ -64,17 +80,6 @@ add_executable(sele
     src/cli/cache.cpp
     src/cli/config.cpp
     src/cli/agent.cpp
-    src/core/git.cpp
-    src/core/config.cpp
-    src/core/entity.cpp
-    src/core/event.cpp
-    src/core/fs.cpp
-    src/core/hash.cpp
-    src/core/id.cpp
-    src/core/state.cpp
-    src/core/store.cpp
-    src/util/output.cpp
-    src/util/color.cpp
 )
 
 # Single source of truth for the version: project(VERSION) above. The generated
@@ -92,7 +97,8 @@ target_include_directories(sele PRIVATE
 
 if(SELE_SHARED_DEPS)
     target_compile_definitions(sele PRIVATE SELE_DEPS_SHARED)
-    target_link_libraries(sele PRIVATE cli11_shared nlohmann_json_shared)
+    target_link_libraries(sele_core PUBLIC nlohmann_json_shared)
+    target_link_libraries(sele PRIVATE sele_core cli11_shared)
 
     set_target_properties(sele cli11_shared nlohmann_json_shared PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/build
@@ -107,7 +113,8 @@ if(SELE_SHARED_DEPS)
         )
     endif()
 else()
-    target_link_libraries(sele PRIVATE CLI11::CLI11 nlohmann_json::nlohmann_json)
+    target_link_libraries(sele_core PUBLIC nlohmann_json::nlohmann_json)
+    target_link_libraries(sele PRIVATE sele_core CLI11::CLI11)
 
     set_target_properties(sele PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/build
@@ -126,6 +133,14 @@ if(SELE_SHARED_DEPS)
 endif()
 
 enable_testing()
+
+add_executable(core_tests tests/core_tests.cpp)
+target_link_libraries(core_tests PRIVATE sele_core)
+set_target_properties(core_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/build
+)
+add_test(NAME core_tests COMMAND core_tests)
+
 if(NOT WIN32 AND EXISTS ${CMAKE_SOURCE_DIR}/tests/sele_v2_tests.sh)
     add_test(NAME sele_v2 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} COMMAND bash tests/sele_v2_tests.sh $<TARGET_FILE:sele>)
 endif()

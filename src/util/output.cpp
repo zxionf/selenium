@@ -1,5 +1,9 @@
 #include "util/output.hpp"
+
+#include "util/color.hpp"
+
 #include <nlohmann/json.hpp>
+
 #include <iostream>
 
 namespace util {
@@ -34,12 +38,13 @@ void Output::error(const std::string& message, const std::string& suggestion,
         }
         std::cerr << err.dump() << '\n';
     } else {
-        std::cerr << "Error: " << message << '\n';
+        std::cerr << color::error("Error:", color::Stream::STDERR) << ' ' << message << '\n';
         if (!suggestion.empty()) {
-            std::cerr << "Suggestion: " << suggestion << '\n';
+            std::cerr << color::warn("Suggestion:", color::Stream::STDERR) << ' ' << suggestion
+                      << '\n';
         }
         if (!next.empty()) {
-            std::cerr << "Next:\n";
+            std::cerr << color::info("Next:", color::Stream::STDERR) << '\n';
             for (const auto& command : next) {
                 std::cerr << "  " << command << '\n';
             }

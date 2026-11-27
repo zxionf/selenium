@@ -10,10 +10,13 @@ namespace core::git {
 
 struct Result {
     int code{0};
+    // Combined stdout and stderr, with trailing newlines trimmed. Git writes
+    // progress/errors to stderr; merging keeps failures visible to callers.
     std::string output;
 };
 
 bool present(const std::filesystem::path& root);
+// Runs git without a shell. Returns the real git exit code (not just 0/1).
 Result run(const std::filesystem::path& root, const std::vector<std::string>& args);
 
 std::string head(const store::Paths& paths);

@@ -3,6 +3,7 @@
 #include "core/entity.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -33,6 +34,11 @@ std::filesystem::path line_path(const Paths& paths, const std::string& plan,
 void save_plan(const Paths& paths, const model::Plan& plan);
 void save_line(const Paths& paths, const model::Line& line);
 void save_task(const Paths& paths, const model::Task& task);
+
+// Reads the line, applies the mutator, and writes it back under an exclusive
+// .sele lock. Use this for read-modify-write changes instead of load + save.
+void update_line(const Paths& paths, const std::string& plan, const std::string& line,
+                 const std::function<void(model::Line&)>& mutator);
 
 std::vector<model::Plan> load_plans(const Paths& paths);
 std::vector<model::Line> load_lines(const Paths& paths);

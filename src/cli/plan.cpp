@@ -138,8 +138,51 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     plan->footer("Examples:\n  sele plan new demo --goal \"g\" --acceptance \"a\" --lines auth\n  sele plan submit demo\n  sele plan approve demo --by human:you");
 
     auto new_args = std::make_shared<NewArgs>();
-    auto* new_cmd = plan->add_subcommand("new", "Create a plan");
-    add_global_opts(new_cmd, global);
+    auto* new_cmd = cli::add_command(
+        *plan, global, exit_code, "new", "Create a plan",
+        [new_args](Context& ctx) {
+            int code = 0;
+            if (!core::id::valid_name(new_args->id)) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Invalid plan id: " + new_args->id);
+                return code;
+            }
+            if (core::fsys::exists(core::store::plan_path(ctx.paths, new_args->id))) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Plan already exists: " + new_args->id);
+                return code;
+            }
+
+            core::model::Plan result;
+            result.id = new_args->id;
+            result.goal = new_args->goal;
+            result.status = core::status::kDraft;
+            result.created_at = core::model::now_utc();
+
+            int index = 0;
+            for (const auto& desc : new_args->acceptance) {
+                core::model::Acceptance item;
+                item.id = "PA" + std::to_string(++index);
+                item.desc = desc;
+                result.acceptance.push_back(item);
+            }
+            for (const auto& line_id : split_csv(new_args->lines)) {
+                if (!core::id::valid_name(line_id)) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR, "Invalid line id: " + line_id);
+                    return code;
+                }
+                core::model::LineRef ref;
+                ref.id = line_id;
+                result.lines.push_back(ref);
+            }
+
+            core::store::save_plan(ctx.paths, result);
+            append_event(ctx.paths, new_args->actor, "plan.new", plan_entity(result), nullptr,
+                         result.status, "create plan");
+            succeed(ctx, "Created plan " + result.id,
+                    {{"plan", result.id}, {"status", result.status}},
+                    {"sele plan submit " + result.id});
+            return 0;
+        });
     new_cmd->add_option("id", new_args->id, "Plan id")->required();
     new_cmd->add_option("--goal", new_args->goal, "Plan goal")->required();
     new_cmd->add_option("--acceptance", new_args->acceptance,
@@ -147,53 +190,6 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     new_cmd->add_option("--lines", new_args->lines, "Comma separated line ids");
     new_cmd->add_option("--actor", new_args->actor, "Actor recorded in the event log")
         ->default_val("agent");
-    new_cmd->callback([&global, &exit_code, new_args]() {
-        const auto ctx = make_context(global);
-        if (!core::id::valid_name(new_args->id)) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Invalid plan id: " + new_args->id);
-            return;
-        }
-        if (core::fsys::exists(core::store::plan_path(ctx->paths, new_args->id))) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Plan already exists: " + new_args->id);
-            return;
-        }
-
-        core::model::Plan result;
-        result.id = new_args->id;
-        result.goal = new_args->goal;
-        result.status = core::status::kDraft;
-        result.created_at = core::model::now_utc();
-
-        int index = 0;
-        for (const auto& desc : new_args->acceptance) {
-            core::model::Acceptance item;
-            item.id = "PA" + std::to_string(++index);
-            item.desc = desc;
-            result.acceptance.push_back(item);
-        }
-        for (const auto& line_id : split_csv(new_args->lines)) {
-            if (!core::id::valid_name(line_id)) {
-                fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Invalid line id: " + line_id);
-                return;
-            }
-            core::model::LineRef ref;
-            ref.id = line_id;
-            result.lines.push_back(ref);
-        }
-
-        try {
-            core::store::save_plan(ctx->paths, result);
-            append_event(ctx->paths, new_args->actor, "plan.new", plan_entity(result), nullptr,
-                         result.status, "create plan");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Created plan " + result.id,
-                {{"plan", result.id}, {"status", result.status}},
-                {"sele plan submit " + result.id});
-    });
 
     auto list_args = std::make_shared<ListArgs>();
     auto* list_cmd = cli::add_command(
@@ -330,58 +326,48 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     reject_cmd->add_option("--reason", reject_args->reason, "Rejection reason")->required();
 
     auto done_args = std::make_shared<DoneArgs>();
-    auto* done_cmd = plan->add_subcommand("done", "Mark an active plan done");
-    add_global_opts(done_cmd, global);
-    done_cmd->add_option("id", done_args->id, "Plan id")->required();
-    done_cmd->add_option("--reason", done_args->reason, "Decision reason");
-    done_cmd->callback([&global, &exit_code, done_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, done_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, core::status::kDone)) return;
+    auto* done_cmd = cli::add_command(
+        *plan, global, exit_code, "done", "Mark an active plan done",
+        [done_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, done_args->id, item)) return code;
+            if (!transition_plan(ctx, code, item, core::status::kDone)) return code;
 
-        try {
             for (const auto& ref : item.lines) {
-                const auto path = core::store::line_path(ctx->paths, item.id, ref.id);
+                const auto path = core::store::line_path(ctx.paths, item.id, ref.id);
                 if (!core::fsys::exists(path)) {
-                    fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                         "Line not found: " + ref.id);
-                    return;
+                    fail(ctx, code, exit_codes::STATE_CONFLICT, "Line not found: " + ref.id);
+                    return code;
                 }
-                const auto line =
-                    core::model::line_from_json(nlohmann::json::parse(core::fsys::read_file(path)));
-                if (line.status != core::status::kDone && line.status != core::status::kAbandoned) {
-                    fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
+                const auto line = core::model::line_from_json(
+                    nlohmann::json::parse(core::fsys::read_file(path)));
+                if (line.status != core::status::kDone &&
+                    line.status != core::status::kAbandoned) {
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
                          "Line " + ref.id + " is still " + line.status);
-                    return;
+                    return code;
                 }
             }
             for (const auto& acceptance : item.acceptance) {
                 if (acceptance.status != "pass") {
-                    fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
                          "Acceptance " + acceptance.id + " is " + acceptance.status);
-                    return;
+                    return code;
                 }
             }
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
 
-        item.status = core::status::kDone;
-        try {
-            core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, "human", "plan.done", plan_entity(item),
-                         core::status::kActive,
-                         item.status, done_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Closed plan " + item.id,
-                {{"plan", item.id}, {"status", item.status}},
-                {"sele plan archive " + item.id});
-    });
+            item.status = core::status::kDone;
+            core::store::save_plan(ctx.paths, item);
+            append_event(ctx.paths, "human", "plan.done", plan_entity(item),
+                         core::status::kActive, item.status, done_args->reason);
+            succeed(ctx, "Closed plan " + item.id,
+                    {{"plan", item.id}, {"status", item.status}},
+                    {"sele plan archive " + item.id});
+            return 0;
+        });
+    done_cmd->add_option("id", done_args->id, "Plan id")->required();
+    done_cmd->add_option("--reason", done_args->reason, "Decision reason");
 
     auto status_args = std::make_shared<StatusArgs>();
     auto* status_cmd = cli::add_command(
@@ -405,28 +391,24 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     status_cmd->add_option("id", status_args->id, "Plan id")->required();
 
     auto abort_args = std::make_shared<AbortArgs>();
-    auto* abort_cmd = plan->add_subcommand("abort", "Abort a plan");
-    add_global_opts(abort_cmd, global);
+    auto* abort_cmd = cli::add_command(
+        *plan, global, exit_code, "abort", "Abort a plan",
+        [abort_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, abort_args->id, item)) return code;
+            const auto from_status = item.status;
+            if (!transition_plan(ctx, code, item, core::status::kAborted)) return code;
+            item.status = core::status::kAborted;
+            core::store::save_plan(ctx.paths, item);
+            append_event(ctx.paths, "human", "plan.abort", plan_entity(item), from_status,
+                         item.status, abort_args->reason);
+            succeed(ctx, "Aborted plan " + item.id,
+                    {{"plan", item.id}, {"status", item.status}});
+            return 0;
+        });
     abort_cmd->add_option("id", abort_args->id, "Plan id")->required();
     abort_cmd->add_option("--reason", abort_args->reason, "Abort reason");
-    abort_cmd->callback([&global, &exit_code, abort_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, abort_args->id, item)) return;
-        const auto from_status = item.status;
-        if (!transition_plan(*ctx, exit_code, item, core::status::kAborted)) return;
-        item.status = core::status::kAborted;
-        try {
-            core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, "human", "plan.abort", plan_entity(item), from_status,
-                         item.status, abort_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Aborted plan " + item.id,
-                {{"plan", item.id}, {"status", item.status}});
-    });
 
     auto archive_args = std::make_shared<ArchiveArgs>();
     auto* archive_cmd = plan->add_subcommand("archive", "Move a done plan to archived");

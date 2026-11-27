@@ -3,8 +3,8 @@
 > 依据：`docs/review/sele-v1-261127-143014-63926e68.md`（基线 `main@63926e68`，0.21.4）
 > 性质：计划文档。**不写入 `.sele/`**；如需按此执行，由人创建 plan/line/task。
 > 勾选表示已完成，并在行尾补 `→ commit`。优先级 P0（正确性）> P1（结构）> P2（体验/工程）。
-> 当前进度（0.22.23）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M2-3/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M2-4 已迁移 47 个命令；M4-5/M5-1/M5-2/M5-3/M5-4 部分完成。`core_tests` + `sele_color` 通过；e2e 因本机缺 `jq` 未全跑。
-> 版本序列：0.22.0…0.22.21 见上；0.22.22 = 5128cc5；0.22.23 = 本次提交。
+> 当前进度（0.22.24）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M2-3/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M2-4 已迁移 50 个命令；M4-5/M5-1/M5-2/M5-3/M5-4 部分完成。`core_tests` + `sele_color` 通过；e2e 因本机缺 `jq` 未全跑。
+> 版本序列：0.22.0…0.22.22 见上；0.22.23 = 18f0fc7；0.22.24 = 本次提交。
 
 ## 0. 目标
 
@@ -109,7 +109,7 @@
   - 验收：新增单测覆盖 uid 缺失、跨 line 依赖、环回退。
 - [x] **M2-3 状态常量/元数据**（P1，S）→ `core/status.hpp` 提供全部状态常量、允许值集合与 `is_*` 校验；`state.cpp` 迁移表、`entity.cpp` 默认值、`check` 校验、全部 CLI 状态比较/赋值均已改用常量；`core_tests` 覆盖。
   - 验收：CLI 中不再出现裸状态字符串（`check`/`status` 关键字除外）。
-- [ ] **M2-4 CommandSpec + Result 重构**（P1，L）→ 已迁移 47 个命令；task/step 组完成，plan 已迁移 8/13（剩 `new/done/abort/archive/restore`）；待迁移 line/query 与 git 写命令。
+- [ ] **M2-4 CommandSpec + Result 重构**（P1，L）→ 已迁移 50 个命令；task/step 组完成，plan 已迁移 11/13（剩 `archive/restore`）；待迁移 line/query 与 git 写命令。
   - 涉及：全部 `cli/*.cpp`，先做 task 再推广。
   - 验收：`task.cpp` < 500 行、`step.cpp` < 400 行；新增命令样板 < 15 行。
 - [ ] **M2-5 View/Renderer 层**（P1，L）→ `view::Row{id,status,title,meta,extra}` + `render_text/render_json`；`print_both` 调用点改为 `out.print(view)`。
@@ -163,7 +163,7 @@
 
 ## 9. M5：文档与工程收尾（2d）
 
-- [x] **M5-1 版本单一源**（P1，S）→ 版本只在 `CMakeLists.txt` 定义，现为 **0.22.23**；README/AGENTS 已同步；`docs/sele-0.21.3*.md` 保留为行为基线文档。
+- [x] **M5-1 版本单一源**（P1，S）→ 版本只在 `CMakeLists.txt` 定义，现为 **0.22.24**；README/AGENTS 已同步；`docs/sele-0.21.3*.md` 保留为行为基线文档。
 - [x] **M5-2 文档重构**（P1，S）→ README 命令表与快捷方式已补全；`docs/README.md` 收录 `todo.md`/`review/`；0.21.3 文档哈希未重命名，保留为基线。
 - [ ] **M5-3 测试整理**（P1，S）→ 已新增 `sele_color` ctest；`sele_v2_tests.sh` 头注释已更新；剩余：去 `jq` 依赖与 Windows 双平台 e2e（本机缺 `jq`）。
 - [ ] **M5-4 清理**（P2，S）→ `.tmp` 已删除；`build*/` 已 ignore；`commands.hpp` 合并与 `test_proj/` 去留未做。
@@ -280,4 +280,5 @@
 | 2026-11-27 | M2-4 step add/start | `step add/start` 迁移（I2 校验、current_step） | 提交为 0.22.21 |
 | 2026-11-27 | M2-4 step 完成 | `step done/skip/goto` 迁移；step 组 16 个子命令全部完成 | 提交为 0.22.22 |
 | 2026-11-27 | M2-4 plan 开始 | `plan list/show/switch/status/submit/approve/reject/verify` 迁移 | 提交为 0.22.23 |
+| 2026-11-27 | M2-4 plan 生命周期 | `plan new/done/abort` 迁移 | 提交为 0.22.24 |
 | 2026-11-27 | M5-3 部分 | `sele_v2_tests.sh` 头注释去 0.20.0，标注 jq 依赖 | 未提交 |

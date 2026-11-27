@@ -2,6 +2,7 @@
 
 #include "cli/commands.hpp"
 #include "cli/refs.hpp"
+#include "cli/spec.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/state.hpp"
@@ -758,8 +759,40 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto update_args = std::make_shared<UpdateArgs>();
-    auto* update_cmd = step->add_subcommand("update", "Update step metadata");
-    add_global_opts(update_cmd, global);
+    auto* update_cmd = cli::add_command(
+        *step, global, exit_code, "update", "Update step metadata",
+        [update_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, update_args->task, update_args->plan, update_args->line,
+                           task)) {
+                return code;
+            }
+            auto* item = find_step(task, update_args->step);
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Step not found: " + update_args->step);
+                return code;
+            }
+            if (item->locked) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Step " + item->id + " is locked: " + item->lock_reason);
+                return code;
+            }
+            if (!update_args->title.empty()) item->title = update_args->title;
+            if (!update_args->desc.empty()) item->desc = update_args->desc;
+            if (update_args->review) item->requires_review = true;
+            if (update_args->no_review) item->requires_review = false;
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "agent", "step.update", step_entity(task, *item), nullptr,
+                         item->title, "update step");
+            succeed(ctx, "Updated " + item->id + " in " + task.id,
+                    {{"task", task.id},
+                     {"step", item->id},
+                     {"title", item->title},
+                     {"requires_review", item->requires_review}},
+                    {"sele step list " + task.id});
+            return 0;
+        });
     update_cmd->add_option("task", update_args->task, "Task id")->required();
     update_cmd->add_option("step", update_args->step, "Step id")->required();
     update_cmd->add_option("--plan", update_args->plan, "Plan id");
@@ -768,99 +801,57 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     update_cmd->add_option("--desc", update_args->desc, "New description");
     update_cmd->add_flag("--requires-review", update_args->review, "Require review");
     update_cmd->add_flag("--no-requires-review", update_args->no_review, "Do not require review");
-    update_cmd->callback([&global, &exit_code, update_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, update_args->task, update_args->plan, update_args->line,
-                       task)) {
-            return;
-        }
-        auto* item = find_step(task, update_args->step);
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Step not found: " + update_args->step);
-            return;
-        }
-        if (item->locked) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Step " + item->id + " is locked: " + item->lock_reason);
-            return;
-        }
-        if (!update_args->title.empty()) item->title = update_args->title;
-        if (!update_args->desc.empty()) item->desc = update_args->desc;
-        if (update_args->review) item->requires_review = true;
-        if (update_args->no_review) item->requires_review = false;
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "agent", "step.update", step_entity(task, *item), nullptr,
-                         item->title, "update step");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Updated " + item->id + " in " + task.id,
-                {{"task", task.id},
-                 {"step", item->id},
-                 {"title", item->title},
-                 {"requires_review", item->requires_review}},
-                {"sele step list " + task.id});
-    });
 
     auto delete_args = std::make_shared<SkipArgs>();
-    auto* delete_cmd = step->add_subcommand("delete", "Delete a todo or skipped step");
-    add_global_opts(delete_cmd, global);
-    delete_cmd->add_option("task", delete_args->task, "Task id")->required();
-    delete_cmd->add_option("step", delete_args->step, "Step id")->required();
-    delete_cmd->add_option("--plan", delete_args->plan, "Plan id");
-    delete_cmd->add_option("--line", delete_args->line, "Line id");
-    delete_cmd->add_option("--reason", delete_args->reason, "Delete reason")->required();
-    delete_cmd->callback([&global, &exit_code, delete_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, delete_args->task, delete_args->plan, delete_args->line,
-                       task)) {
-            return;
-        }
-        auto* item = find_step(task, delete_args->step);
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Step not found: " + delete_args->step);
-            return;
-        }
-        if (item->locked) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Step " + item->id + " is locked: " + item->lock_reason);
-            return;
-        }
-        if (item->status != core::status::kTodo && item->status != core::status::kSkipped) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Only todo/skipped steps can be deleted, step is " + item->status);
-            return;
-        }
-        const std::string removed = item->id;
-        for (auto it = task.steps.begin(); it != task.steps.end(); ++it) {
-            if (it->id != removed) continue;
-            task.steps.erase(it);
-            break;
-        }
-        if (task.current_step == removed) task.current_step.clear();
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "human", "step.delete",
+    auto* delete_cmd = cli::add_command(
+        *step, global, exit_code, "delete", "Delete a todo or skipped step",
+        [delete_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, delete_args->task, delete_args->plan, delete_args->line,
+                           task)) {
+                return code;
+            }
+            auto* item = find_step(task, delete_args->step);
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Step not found: " + delete_args->step);
+                return code;
+            }
+            if (item->locked) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Step " + item->id + " is locked: " + item->lock_reason);
+                return code;
+            }
+            if (item->status != core::status::kTodo && item->status != core::status::kSkipped) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Only todo/skipped steps can be deleted, step is " + item->status);
+                return code;
+            }
+            const std::string removed = item->id;
+            for (auto it = task.steps.begin(); it != task.steps.end(); ++it) {
+                if (it->id != removed) continue;
+                task.steps.erase(it);
+                break;
+            }
+            if (task.current_step == removed) task.current_step.clear();
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "human", "step.delete",
                          {{"type", "step"},
                           {"plan", task.plan},
                           {"line", task.line},
                           {"task", task.id},
                           {"step", removed}},
                          removed, nullptr, delete_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Deleted " + removed + " from " + task.id,
-                {{"task", task.id}, {"step", removed}},
-                {"sele step list " + task.id});
-    });
+            succeed(ctx, "Deleted " + removed + " from " + task.id,
+                    {{"task", task.id}, {"step", removed}},
+                    {"sele step list " + task.id});
+            return 0;
+        });
+    delete_cmd->add_option("task", delete_args->task, "Task id")->required();
+    delete_cmd->add_option("step", delete_args->step, "Step id")->required();
+    delete_cmd->add_option("--plan", delete_args->plan, "Plan id");
+    delete_cmd->add_option("--line", delete_args->line, "Line id");
+    delete_cmd->add_option("--reason", delete_args->reason, "Delete reason")->required();
 
     auto move_step_args = std::make_shared<MoveStepArgs>();
     auto* move_step_cmd = step->add_subcommand("move", "Move a todo step after another step");
@@ -936,30 +927,32 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto list_args = std::make_shared<ListArgs>();
-    auto* list_cmd = step->add_subcommand("list", "List steps of a task");
-    add_global_opts(list_cmd, global);
+    auto* list_cmd = cli::add_command(
+        *step, global, exit_code, "list", "List steps of a task",
+        [list_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task_or_current(ctx, code, list_args->task, list_args->plan,
+                                      list_args->line, task)) {
+                return code;
+            }
+            nlohmann::json items = nlohmann::json::array();
+            for (const auto& item : task.steps) {
+                items.push_back({{"id", item.id},
+                                 {"title", item.title},
+                                 {"status", item.status},
+                                 {"requires_review", item.requires_review}});
+            }
+            ctx.out.print_both(
+                "Steps: " + std::to_string(items.size()) +
+                    (items.empty()
+                         ? "\n  No steps yet. Add one: sele step add <task> \"<title>\""
+                         : ""),
+                {{"task", task.id}, {"current_step", task.current_step}, {"items", items}});
+            return 0;
+        });
     list_cmd->add_option("task", list_args->task,
                          "Task id (defaults to the current in-progress task)");
     list_cmd->add_option("--plan", list_args->plan, "Plan id");
     list_cmd->add_option("--line", list_args->line, "Line id");
-    list_cmd->callback([&global, &exit_code, list_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task_or_current(*ctx, exit_code, list_args->task, list_args->plan,
-                                  list_args->line, task)) {
-            return;
-        }
-        nlohmann::json items = nlohmann::json::array();
-        for (const auto& item : task.steps) {
-            items.push_back({{"id", item.id},
-                             {"title", item.title},
-                             {"status", item.status},
-                             {"requires_review", item.requires_review}});
-        }
-        ctx->out.print_both("Steps: " + std::to_string(items.size()) +
-                                (items.empty()
-                                     ? "\n  No steps yet. Add one: sele step add <task> \"<title>\""
-                                     : ""),
-                            {{"task", task.id}, {"current_step", task.current_step}, {"items", items}});
-    });
 }

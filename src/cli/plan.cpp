@@ -133,6 +133,7 @@ struct VerifyArgs {
 void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* plan = app.add_subcommand("plan", "Manage plans");
     add_global_opts(plan, global);
+    plan->footer("Examples:\n  sele plan new demo --goal \"g\" --acceptance \"a\" --lines auth\n  sele plan submit demo\n  sele plan approve demo --by human:you");
 
     auto new_args = std::make_shared<NewArgs>();
     auto* new_cmd = plan->add_subcommand("new", "Create a plan");
@@ -476,11 +477,11 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             core::fsys::write_atomic(target / "_manifest.json", manifest.dump(2) + "\n");
             append_event(ctx->paths, "human", "plan.archive", plan_entity(item), "done",
                          item.status, archive_args->reason);
-            ctx->out.print_both("Archived plan " + item.id + " to " + target.string(),
-                                {{"plan", item.id},
-                                 {"status", item.status},
-                                 {"archive", target.string()},
-                                 {"files", manifest["files"].size()}});
+            succeed(*ctx, "Archived plan " + item.id + " to " + target.string(),
+                    {{"plan", item.id},
+                     {"status", item.status},
+                     {"archive", target.string()},
+                     {"files", manifest["files"].size()}});
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
         }
@@ -531,10 +532,11 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 append_event(ctx->paths, "human", "plan.restore", plan_entity(plan),
                              "archived", plan.status, restore_args->reason);
             }
-            ctx->out.print_both("Restored plan " + restore_args->id,
-                                {{"plan", restore_args->id},
-                                 {"status", "active"},
-                                 {"files", restored}});
+            succeed(*ctx, "Restored plan " + restore_args->id,
+                    {{"plan", restore_args->id},
+                     {"status", "active"},
+                     {"files", restored}},
+                    {"sele plan status " + restore_args->id});
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
         }

@@ -26,6 +26,26 @@ int main(int argc, char** argv) {
     register_completion_cmd(app, global, exit_code);
 
     app.require_subcommand(1);
+    app.footer(R"(
+Workflow:
+  sele plan new demo --goal "g" --acceptance "a" --lines auth
+  sele plan submit demo && sele plan approve demo --by human:you
+  sele line new auth --plan demo --goal "g" --modules core
+  sele plan switch demo && sele line switch auth
+  sele task add "login" --acceptance "token"
+  sele task start --next && sele step start && sele step done
+  sele task done && sele line done auth && sele plan done demo
+
+Examples:
+  sele status
+  sele next --resume
+  sele task
+  sele completion bash > ~/.sele-completion.bash
+
+Exit codes: 0 ok | 1 usage | 2 state conflict | 3 check failed | 4 environment
+Environment: NO_COLOR, CLICOLOR_FORCE
+Flags: --output text|json  --color auto|always|never  --no-hints
+)");
     try {
         app.parse(argc, argv);
     } catch (const CLI::ParseError& error) {

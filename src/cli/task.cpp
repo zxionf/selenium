@@ -144,6 +144,7 @@ struct UpdateTaskArgs {
 void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* task = app.add_subcommand("task", "Manage tasks");
     add_global_opts(task, global);
+    task->footer("Examples:\n  sele task add \"login\" --acceptance \"token\"\n  sele task start --next\n  sele task done\n  sele task");
 
     struct TaskViewArgs {
         bool all{false};

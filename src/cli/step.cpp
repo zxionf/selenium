@@ -129,6 +129,7 @@ struct GotoArgs {
 void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* step = app.add_subcommand("step", "Manage steps inside a task");
     add_global_opts(step, global);
+    step->footer("Examples:\n  sele step add T1 \"design schema\"\n  sele step start\n  sele step done\n  sele step");
 
     struct StepViewArgs {
         bool all{false};

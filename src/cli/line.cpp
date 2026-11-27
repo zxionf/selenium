@@ -114,6 +114,7 @@ struct CheckArgs {
 void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* line = app.add_subcommand("line", "Manage lines");
     add_global_opts(line, global);
+    line->footer("Examples:\n  sele line new auth --plan demo --goal \"g\" --modules core\n  sele line switch auth\n  sele line done auth --plan demo");
 
     auto new_args = std::make_shared<NewArgs>();
     auto* new_cmd = line->add_subcommand("new", "Create a line inside an active plan");
@@ -549,8 +550,9 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Added dependency " + dep_add_args->target + " to " + item.id,
-                            {{"line", item.id}, {"depends", item.depends}});
+        succeed(*ctx, "Added dependency " + dep_add_args->target + " to " + item.id,
+                {{"line", item.id}, {"depends", item.depends}},
+                {"sele line check"});
     });
 
     auto dep_remove_args = std::make_shared<DepRemoveArgs>();
@@ -586,8 +588,9 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Removed dependency " + dep_remove_args->target + " from " + item.id,
-                            {{"line", item.id}, {"depends", item.depends}});
+        succeed(*ctx, "Removed dependency " + dep_remove_args->target + " from " + item.id,
+                {{"line", item.id}, {"depends", item.depends}},
+                {"sele line check"});
     });
 
     auto check_args = std::make_shared<CheckArgs>();
@@ -623,9 +626,8 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 fail(*ctx, exit_code, exit_codes::LINT_FAILED, "Dependency cycle: " + names);
                 return;
             }
-            ctx->out.print_both("Line check passed",
-                                {{"command", "line.check"}, {"ok", true},
-                                 {"lines", graph.size()}});
+            succeed(*ctx, "Line check passed",
+                    {{"command", "line.check"}, {"ok", true}, {"lines", graph.size()}});
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
         }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(sele VERSION 0.22.1 LANGUAGES CXX)
+project(sele VERSION 0.22.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
@@ -137,12 +137,18 @@ endif()
 
 enable_testing()
 
+find_program(BASH_PROGRAM bash)
+
 add_executable(core_tests tests/core_tests.cpp)
 target_link_libraries(core_tests PRIVATE sele_core)
 set_target_properties(core_tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/build
 )
 add_test(NAME core_tests COMMAND core_tests)
+
+if(BASH_PROGRAM AND EXISTS ${CMAKE_SOURCE_DIR}/tests/color_tests.sh)
+    add_test(NAME sele_color WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} COMMAND ${BASH_PROGRAM} tests/color_tests.sh $<TARGET_FILE:sele>)
+endif()
 
 if(NOT WIN32 AND EXISTS ${CMAKE_SOURCE_DIR}/tests/sele_v2_tests.sh)
     add_test(NAME sele_v2 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} COMMAND bash tests/sele_v2_tests.sh $<TARGET_FILE:sele>)

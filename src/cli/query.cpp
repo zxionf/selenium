@@ -326,27 +326,27 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             std::ostringstream text;
             for (const auto& plan : plans) {
                 if (!tree_args->plan.empty() && plan.id != tree_args->plan) continue;
-                text << plan.id << " [" << util::color::status(plan.status) << "] "
-                     << plan.goal << "\n";
+                text << util::color::id(plan.id) << " [" << util::color::status(plan.status)
+                     << "] " << plan.goal << "\n";
                 nlohmann::json plan_item = {{"id", plan.id}, {"status", plan.status},
                                             {"goal", plan.goal}, {"lines", nlohmann::json::array()}};
                 for (const auto& line : lines) {
                     if (line.plan != plan.id) continue;
-                    text << "  " << line.id << " [" << util::color::status(line.status) << "] "
-                         << line.goal << "\n";
+                    text << "  " << util::color::id(line.id) << " ["
+                         << util::color::status(line.status) << "] " << line.goal << "\n";
                     nlohmann::json line_item = {{"id", line.id}, {"status", line.status},
                                                 {"goal", line.goal}, {"tasks", nlohmann::json::array()}};
                     for (const auto& task : tasks) {
                         if (task.plan != plan.id || task.line != line.id) continue;
                         if (!tree_args->all && task.status == "archived") continue;
-                        text << "    " << task.id << " [" << util::color::status(task.status)
-                             << "] " << task.title << "\n";
+                        text << "    " << util::color::id(task.id) << " ["
+                             << util::color::status(task.status) << "] " << task.title << "\n";
                         nlohmann::json task_item = {{"id", task.id},
                                                     {"status", task.status},
                                                     {"title", task.title},
                                                     {"steps", nlohmann::json::array()}};
                         for (const auto& step : task.steps) {
-                            text << "      " << step.id << " ["
+                            text << "      " << util::color::id(step.id) << " ["
                                  << util::color::status(step.status) << "] " << step.title
                                  << "\n";
                             task_item["steps"].push_back(
@@ -410,10 +410,20 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& event : filtered) {
                 nlohmann::json item = core::model::to_json(event);
                 items.push_back(item);
+                std::string entity;
+                const auto append = [&](const char* key) {
+                    const auto value = event.entity.value(key, "");
+                    if (value.empty()) return;
+                    if (!entity.empty()) entity += ".";
+                    entity += value;
+                };
+                append("plan");
+                append("line");
+                append("task");
+                append("step");
+                if (entity.empty()) entity = event.entity.value("type", "");
                 text << util::color::muted(event.ts) << "  " << util::color::op(event.op) << "  "
-                     << event.entity.value("plan", "") << "/"
-                     << event.entity.value("line", "") << "/"
-                     << event.entity.value("task", "") << "  " << event.reason << "\n";
+                     << util::color::id(entity) << "  " << event.reason << "\n";
                 if (log_args->replay) {
                     text << "    " << event.before.dump() << " -> " << event.after.dump()
                          << "\n";
@@ -673,7 +683,8 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             if (!problems.empty()) {
                 std::string message = "check failed:";
                 for (const auto& problem : problems) message += "\n  " + problem;
-                fail(*ctx, exit_code, exit_codes::LINT_FAILED, message);
+                fail(*ctx, exit_code, exit_codes::LINT_FAILED, message,
+                     "Run sele status, sele task list, or sele log to inspect");
                 return;
             }
             ctx->out.print_both(util::color::success("check passed"),

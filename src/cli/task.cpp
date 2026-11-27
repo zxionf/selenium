@@ -911,8 +911,29 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto update_args = std::make_shared<UpdateTaskArgs>();
-    auto* update_cmd = task->add_subcommand("update", "Update task metadata");
-    add_global_opts(update_cmd, global);
+    auto* update_cmd = cli::add_command(
+        *task, global, exit_code, "update", "Update task metadata",
+        [update_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, update_args->id, update_args->plan, update_args->line,
+                           item)) {
+                return code;
+            }
+            if (!update_args->modules.empty()) item.modules = update_args->modules;
+            if (!update_args->review_policy.empty()) {
+                item.review_policy = update_args->review_policy;
+            }
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.update", task_entity(item), nullptr,
+                         item.review_policy, "update task");
+            succeed(ctx, "Updated " + item.id,
+                    {{"task", item.id},
+                     {"modules", item.modules},
+                     {"review_policy", item.review_policy}},
+                    {"sele task status " + item.id});
+            return 0;
+        });
     update_cmd->add_option("id", update_args->id, "Task id")->required();
     update_cmd->add_option("--plan", update_args->plan, "Plan id");
     update_cmd->add_option("--line", update_args->line, "Line id");
@@ -920,29 +941,6 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         ->delimiter(',');
     update_cmd->add_option("--review-policy", update_args->review_policy, "strict|lenient|mixed")
         ->check(CLI::IsMember({"strict", "lenient", "mixed"}));
-    update_cmd->callback([&global, &exit_code, update_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, update_args->id, update_args->plan, update_args->line,
-                       item)) {
-            return;
-        }
-        if (!update_args->modules.empty()) item.modules = update_args->modules;
-        if (!update_args->review_policy.empty()) item.review_policy = update_args->review_policy;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.update", task_entity(item), nullptr,
-                         item.review_policy, "update task");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Updated " + item.id,
-                {{"task", item.id},
-                 {"modules", item.modules},
-                 {"review_policy", item.review_policy}},
-                {"sele task status " + item.id});
-    });
 
     auto status_args = std::make_shared<SelectArgs>();
     auto* status_cmd = cli::add_command(
@@ -1005,38 +1003,33 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     list_cmd->add_flag("--include-archived", list_args->all, "Include archived tasks");
 
     auto move_args = std::make_shared<MoveArgs>();
-    auto* move_cmd = task->add_subcommand("move", "Move a task to another line");
-    add_global_opts(move_cmd, global);
-    move_cmd->add_option("id", move_args->id, "Task id")->required();
-    move_cmd->add_option("--to-line", move_args->to_line, "Target line id")->required();
-    move_cmd->add_option("--plan", move_args->plan, "Target plan id");
-    move_cmd->add_option("--line", move_args->line, "Source line id");
-    move_cmd->callback([&global, &exit_code, move_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, move_args->id, "", move_args->line, item)) return;
-        const std::string target_plan = move_args->plan.empty() ? item.plan : move_args->plan;
-        core::model::Line target;
-        if (!find_line_by_id(*ctx, exit_code, target_plan, move_args->to_line, target)) return;
-        if (target.status != core::status::kActive) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Target line " + target.id + " is " + target.status + ", expected active");
-            return;
-        }
-        if (target.plan == item.plan && target.id == item.line) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Task is already in that line");
-            return;
-        }
-        try {
-            for (const auto& candidate : core::store::load_tasks(ctx->paths)) {
+    auto* move_cmd = cli::add_command(
+        *task, global, exit_code, "move", "Move a task to another line",
+        [move_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, move_args->id, "", move_args->line, item)) return code;
+            const std::string target_plan = move_args->plan.empty() ? item.plan : move_args->plan;
+            core::model::Line target;
+            if (!find_line_by_id(ctx, code, target_plan, move_args->to_line, target)) return code;
+            if (target.status != core::status::kActive) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Target line " + target.id + " is " + target.status + ", expected active");
+                return code;
+            }
+            if (target.plan == item.plan && target.id == item.line) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Task is already in that line");
+                return code;
+            }
+            for (const auto& candidate : core::store::load_tasks(ctx.paths)) {
                 if (candidate.plan == target.plan && candidate.line == target.id &&
                     candidate.id == item.id) {
-                    fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
                          "Task id already exists in target line: " + item.id);
-                    return;
+                    return code;
                 }
             }
-            const auto source_path = core::store::line_path(ctx->paths, item.plan, item.line);
+            const auto source_path = core::store::line_path(ctx.paths, item.plan, item.line);
             auto source = core::model::line_from_json(
                 nlohmann::json::parse(core::fsys::read_file(source_path)));
             source.tasks.erase(
@@ -1045,20 +1038,21 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                    return candidate.uid == item.uid;
                                }),
                 source.tasks.end());
-            core::store::save_line(ctx->paths, source);
+            core::store::save_line(ctx.paths, source);
             item.plan = target.plan;
             item.line = target.id;
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.move", task_entity(item), nullptr,
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.move", task_entity(item), nullptr,
                          item.plan + "." + item.line, "move task");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Moved " + item.id + " to " + item.plan + "." + item.line,
-                {{"task", item.id}, {"plan", item.plan}, {"line", item.line}},
-                {"sele task locate " + item.id});
-    });
+            succeed(ctx, "Moved " + item.id + " to " + item.plan + "." + item.line,
+                    {{"task", item.id}, {"plan", item.plan}, {"line", item.line}},
+                    {"sele task locate " + item.id});
+            return 0;
+        });
+    move_cmd->add_option("id", move_args->id, "Task id")->required();
+    move_cmd->add_option("--to-line", move_args->to_line, "Target line id")->required();
+    move_cmd->add_option("--plan", move_args->plan, "Target plan id");
+    move_cmd->add_option("--line", move_args->line, "Source line id");
 
     auto archive_args = std::make_shared<SelectArgs>();
     auto* archive_cmd = cli::add_command(

@@ -1,0 +1,837 @@
+#include "cli/spec.hpp"
+#include "cli/task_shared.hpp"
+
+#include "cli/refs.hpp"
+#include "core/fs.hpp"
+#include "core/git.hpp"
+#include "core/id.hpp"
+#include "core/state.hpp"
+#include "core/status.hpp"
+#include "core/store.hpp"
+#include "util/color.hpp"
+#include "util/text.hpp"
+#include "util/view.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <filesystem>
+#include <iomanip>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace task_cli;
+
+void register_task_subcommands(CLI::App* task, GlobalOptions& global, int& exit_code) {
+    auto add_args = std::make_shared<AddArgs>();
+    auto* add_cmd = cli::add_command(
+        *task, global, exit_code, "add", "Add a task to an active line",
+        [add_args](Context& ctx) {
+            int code = 0;
+            core::model::Line line;
+            if (!find_line_by_id(ctx, code, add_args->plan, add_args->line, line)) return code;
+            if (line.status != core::status::kActive) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Line " + line.id + " is " + line.status + ", expected active");
+                return code;
+            }
+
+            core::model::Task result;
+            result.uid = core::id::new_task_uid();
+            result.plan = line.plan;
+            result.line = line.id;
+            result.title = add_args->title;
+            result.goal = add_args->title;
+            result.status = core::status::kTodo;
+            result.review_policy = add_args->review_policy;
+            result.created_at = core::model::now_utc();
+            result.modules = add_args->modules.empty() ? line.modules : add_args->modules;
+
+            int index = 0;
+            for (const auto& desc : add_args->acceptance) {
+                core::model::Acceptance item;
+                item.id = "A" + std::to_string(++index);
+                item.desc = desc;
+                result.acceptance.push_back(item);
+            }
+            for (const auto& dep : add_args->depends) {
+                const auto ref = parse_task_ref(dep, line.plan, line.id);
+                std::string uid;
+                for (const auto& candidate : core::store::load_tasks(ctx.paths)) {
+                    if (candidate.plan != ref.plan) continue;
+                    if (candidate.line != ref.line) continue;
+                    if (candidate.id != ref.id) continue;
+                    uid = candidate.uid;
+                }
+                if (uid.empty()) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR, "Dependency not found: " + dep);
+                    return code;
+                }
+                result.depends.push_back({{"type", "task"}, {"uid", uid}});
+            }
+
+            result.id = next_task_id(ctx.paths, line.plan, line.id);
+            core::store::save_task(ctx.paths, result);
+            append_event(ctx.paths, add_args->actor, "task.add", task_entity(result), nullptr,
+                         result.status, "create task");
+            succeed(ctx, "Added " + result.id + " to " + line.plan + "." + line.id,
+                    {{"task", result.id}, {"uid", result.uid}, {"status", result.status}},
+                    {"sele task start " + result.id});
+            return 0;
+        });
+    add_cmd->add_option("title", add_args->title, "Task title")->required();
+    add_cmd->add_option("--line", add_args->line, "Line id (defaults to context)");
+    add_cmd->add_option("--plan", add_args->plan, "Plan id");
+    add_cmd->add_option("--modules", add_args->modules, "Allowed modules")
+        ->delimiter(',');
+    add_cmd->add_option("--depends", add_args->depends, "Depends on task id (repeatable)");
+    add_cmd->add_option("--acceptance", add_args->acceptance,
+                        "Acceptance description (repeatable)");
+    add_cmd->add_option("--review-policy", add_args->review_policy, "strict|lenient|mixed")
+        ->default_val("mixed")
+        ->check(CLI::IsMember({"strict", "lenient", "mixed"}));
+    add_cmd->add_option("--actor", add_args->actor, "Actor recorded in the event log")
+        ->default_val("agent");
+
+    auto insert_args = std::make_shared<InsertArgs>();
+    auto* insert_cmd = cli::add_command(
+        *task, global, exit_code, "insert", "Insert a task relative to another task",
+        [insert_args](Context& ctx) {
+            int code = 0;
+            core::model::Line line;
+            if (!find_line_by_id(ctx, code, insert_args->plan, insert_args->line, line)) return code;
+            if (line.status != core::status::kActive) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Line " + line.id + " is " + line.status + ", expected active");
+                return code;
+            }
+            if (insert_args->after.empty() && insert_args->before.empty()) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Pass --after or --before");
+                return code;
+            }
+
+            const auto all = core::store::load_tasks(ctx.paths);
+            if (!insert_args->before.empty()) {
+                bool found = false;
+                for (const auto& candidate : all) {
+                    if (candidate.id == insert_args->before && candidate.plan == line.plan &&
+                        candidate.line == line.id) {
+                        found = true;
+                    }
+                }
+                if (!found) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR,
+                         "Anchor task not found: " + insert_args->before);
+                    return code;
+                }
+            }
+
+            core::model::Task inserted;
+            inserted.uid = core::id::new_task_uid();
+            inserted.plan = line.plan;
+            inserted.line = line.id;
+            inserted.title = insert_args->title;
+            inserted.goal = insert_args->title;
+            inserted.status = core::status::kTodo;
+            inserted.created_at = core::model::now_utc();
+            inserted.modules = line.modules;
+            int index = 0;
+            for (const auto& desc : insert_args->acceptance) {
+                core::model::Acceptance item;
+                item.id = "A" + std::to_string(++index);
+                item.desc = desc;
+                inserted.acceptance.push_back(item);
+            }
+            if (!insert_args->after.empty()) {
+                const auto ref = parse_task_ref(insert_args->after, line.plan, line.id);
+                std::string anchor_uid;
+                for (const auto& candidate : all) {
+                    if (candidate.plan != ref.plan) continue;
+                    if (candidate.line != ref.line) continue;
+                    if (candidate.id != ref.id) continue;
+                    anchor_uid = candidate.uid;
+                }
+                if (anchor_uid.empty()) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR,
+                         "Anchor task not found: " + insert_args->after);
+                    return code;
+                }
+                inserted.depends.push_back({{"type", "task"}, {"uid", anchor_uid}});
+            }
+
+            inserted.id = next_task_id(ctx.paths, line.plan, line.id);
+            core::store::save_task(ctx.paths, inserted);
+            if (!insert_args->before.empty()) {
+                for (auto& candidate : core::store::load_tasks(ctx.paths)) {
+                    if (candidate.id != insert_args->before) continue;
+                    if (candidate.plan != line.plan || candidate.line != line.id) continue;
+                    candidate.depends.push_back({{"type", "task"}, {"uid", inserted.uid}});
+                    core::store::save_task(ctx.paths, candidate);
+                }
+            }
+            if (insert_args->pause_current) {
+                for (auto& candidate : core::store::load_tasks(ctx.paths)) {
+                    if (candidate.status != core::status::kInProgress) continue;
+                    if (!core::state::task_transition(candidate.status, core::status::kPaused)) continue;
+                    candidate.status = core::status::kPaused;
+                    candidate.pause_context = {{"at", core::model::now_utc()},
+                                               {"reason", "inserted " + inserted.id},
+                                               {"current_step", candidate.current_step.empty()
+                                                                    ? nlohmann::json(nullptr)
+                                                                    : nlohmann::json(candidate.current_step)},
+                                               {"resume_hint", ""}};
+                    core::store::save_task(ctx.paths, candidate);
+                    append_event(ctx.paths, "agent", "task.pause", task_entity(candidate),
+                                 core::status::kInProgress, core::status::kPaused,
+                                 "pause on insert");
+                }
+            }
+            append_event(ctx.paths, "agent", "task.insert", task_entity(inserted), nullptr,
+                         inserted.status, "insert task");
+            succeed(ctx, "Inserted " + inserted.id + " into " + line.plan + "." + line.id,
+                    {{"task", inserted.id},
+                     {"uid", inserted.uid},
+                     {"status", inserted.status}},
+                    {"sele task start " + inserted.id});
+            return 0;
+        });
+    insert_cmd->add_option("title", insert_args->title, "Task title")->required();
+    insert_cmd->add_option("--line", insert_args->line, "Line id (defaults to context)");
+    insert_cmd->add_option("--plan", insert_args->plan, "Plan id");
+    insert_cmd->add_option("--after", insert_args->after, "Insert after this task id");
+    insert_cmd->add_option("--before", insert_args->before, "Insert before this task id");
+    insert_cmd->add_option("--acceptance", insert_args->acceptance,
+                           "Acceptance description (repeatable)");
+    insert_cmd->add_flag("--pause-current", insert_args->pause_current,
+                         "Pause the current in-progress task");
+
+    auto start_args = std::make_shared<SelectArgs>();
+    auto* start_cmd = cli::add_command(
+        *task, global, exit_code, "start", "Start a task (auto-pauses the current one)",
+        [start_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (start_args->next) {
+                if (!start_args->id.empty()) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR,
+                         "Pass either <id> or --next, not both");
+                    return code;
+                }
+                auto ready = ready_tasks(ctx);
+                if (!start_args->plan.empty() || !start_args->line.empty()) {
+                    std::vector<core::model::Task> filtered;
+                    for (auto& candidate : ready) {
+                        if (!start_args->plan.empty() && candidate.plan != start_args->plan) continue;
+                        if (!start_args->line.empty() && candidate.line != start_args->line) continue;
+                        filtered.push_back(candidate);
+                    }
+                    ready = std::move(filtered);
+                }
+                if (ready.empty()) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR, "No ready task",
+                         "Run sele next --resume, or sele status");
+                    return code;
+                }
+                item = ready.front();
+            } else if (start_args->id.empty()) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Task id is required",
+                     "Pass <id>, or use --next");
+                return code;
+            } else if (!find_task(ctx, code, start_args->id, start_args->plan,
+                                  start_args->line, item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+
+            for (const auto& dep : item.depends) {
+                if (dep.value("type", "") != "task") continue;
+                const std::string dep_uid = dep.value("uid", "");
+                const std::string dep_id = dep.value("id", "");
+                const std::string dep_plan = dep.value("plan", item.plan);
+                const std::string dep_line = dep.value("line", item.line);
+                std::vector<core::model::Task> matches;
+                for (const auto& candidate : core::store::load_tasks(ctx.paths)) {
+                    const bool by_uid = !dep_uid.empty() && candidate.uid == dep_uid;
+                    const bool by_name = dep_uid.empty() && candidate.id == dep_id &&
+                                         candidate.plan == dep_plan &&
+                                         candidate.line == dep_line;
+                    if (by_uid || by_name) matches.push_back(candidate);
+                }
+                if (matches.empty() || (matches.front().status != core::status::kDone &&
+                                        matches.front().status != core::status::kArchived)) {
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
+                         "Dependency " + dep_id + " is not done");
+                    return code;
+                }
+            }
+
+            for (auto& candidate : core::store::load_tasks(ctx.paths)) {
+                if (candidate.uid == item.uid || candidate.status != core::status::kInProgress)
+                    continue;
+                if (!core::state::task_transition(candidate.status, core::status::kPaused)) continue;
+                candidate.status = core::status::kPaused;
+                candidate.pause_context = {{ "at", core::model::now_utc()},
+                                           {"reason", "switched to " + item.id},
+                                           {"current_step", candidate.current_step.empty()
+                                                                ? nlohmann::json(nullptr)
+                                                                : nlohmann::json(candidate.current_step)},
+                                           {"resume_hint", ""},
+                                           {"git_snapshot", git_snapshot(ctx.paths)}};
+                core::store::save_task(ctx.paths, candidate);
+                append_event(ctx.paths, "agent", "task.pause", task_entity(candidate),
+                             core::status::kInProgress, core::status::kPaused,
+                             "auto pause on switch");
+            }
+            for (auto& candidate : core::store::load_tasks(ctx.paths)) {
+                if (candidate.uid == item.uid) continue;
+                if (candidate.status != core::status::kPaused) continue;
+                ++candidate.skipped_count;
+                core::store::save_task(ctx.paths, candidate);
+                append_event(ctx.paths, "agent", "task.skip", task_entity(candidate), nullptr,
+                             candidate.skipped_count, "skipped by start " + item.id);
+            }
+
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.start", task_entity(item),
+                         core::status::kTodo, item.status, start_args->reason);
+            succeed(ctx, "Started " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele step add " + item.id + " \"<title>\"",
+                     "sele step start " + item.id});
+            return 0;
+        });
+    start_cmd->add_option("id", start_args->id,
+                          "Task id (use --next to pick the first ready task)");
+    start_cmd->add_flag("--next", start_args->next, "Start the first ready task");
+    start_cmd->add_option("--plan", start_args->plan, "Plan id");
+    start_cmd->add_option("--line", start_args->line, "Line id");
+    start_cmd->add_option("--reason", start_args->reason, "Decision reason")
+        ->default_val("start task");
+
+    auto pause_args = std::make_shared<PauseArgs>();
+    auto* pause_cmd = cli::add_command(
+        *task, global, exit_code, "pause", "Pause an in-progress task",
+        [pause_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (pause_args->id.empty()) {
+                if (!load_current_task(ctx, code, item)) return code;
+            } else if (!find_task(ctx, code, pause_args->id, pause_args->plan, pause_args->line,
+                                  item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kPaused)) return code;
+            item.status = core::status::kPaused;
+            item.pause_context = {{"at", core::model::now_utc()},
+                                  {"reason", pause_args->reason},
+                                  {"current_step", item.current_step.empty()
+                                                       ? nlohmann::json(nullptr)
+                                                       : nlohmann::json(item.current_step)},
+                                  {"resume_hint", pause_args->hint},
+                                  {"git_snapshot", git_snapshot(ctx.paths)}};
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.pause", task_entity(item),
+                         core::status::kInProgress, item.status, pause_args->reason);
+            succeed(ctx, "Paused " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task resume " + item.id});
+            return 0;
+        });
+    pause_cmd->add_option("id", pause_args->id,
+                          "Task id (defaults to the current in-progress task)");
+    pause_cmd->add_option("--plan", pause_args->plan, "Plan id");
+    pause_cmd->add_option("--line", pause_args->line, "Line id");
+    pause_cmd->add_option("--reason", pause_args->reason, "Pause reason")->required();
+    pause_cmd->add_option("--hint", pause_args->hint, "Resume hint");
+
+    auto keep_args = std::make_shared<SelectArgs>();
+    auto* keep_cmd = cli::add_command(
+        *task, global, exit_code, "keep", "Keep a paused task and reset its skip count",
+        [keep_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, keep_args->id, keep_args->plan, keep_args->line, item)) {
+                return code;
+            }
+            item.skipped_count = 0;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.keep", task_entity(item), nullptr, 0,
+                         "reset skip count");
+            succeed(ctx, "Kept " + item.id + " (skip count reset)",
+                    {{"task", item.id}, {"skipped_count", 0}},
+                    {"sele task resume " + item.id});
+            return 0;
+        });
+    keep_cmd->add_option("id", keep_args->id, "Task id")->required();
+    keep_cmd->add_option("--plan", keep_args->plan, "Plan id");
+    keep_cmd->add_option("--line", keep_args->line, "Line id");
+
+    auto resume_args = std::make_shared<SelectArgs>();
+    auto* resume_cmd = cli::add_command(
+        *task, global, exit_code, "resume", "Resume a paused task",
+        [resume_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, resume_args->id, resume_args->plan, resume_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.resume", task_entity(item),
+                         core::status::kPaused, item.status, resume_args->reason);
+            succeed(ctx, "Resumed " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele step start " + item.id});
+            return 0;
+        });
+    resume_cmd->add_option("id", resume_args->id, "Task id")->required();
+    resume_cmd->add_option("--plan", resume_args->plan, "Plan id");
+    resume_cmd->add_option("--line", resume_args->line, "Line id");
+    resume_cmd->add_option("--reason", resume_args->reason, "Decision reason")
+        ->default_val("resume task");
+
+    auto done_args = std::make_shared<SelectArgs>();
+    auto* done_cmd = cli::add_command(
+        *task, global, exit_code, "done", "Finish a task",
+        [done_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (done_args->id.empty()) {
+                if (!load_current_task(ctx, code, item)) return code;
+            } else if (!find_task(ctx, code, done_args->id, done_args->plan, done_args->line,
+                                  item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kDone)) return code;
+            for (const auto& step : item.steps) {
+                if (step.status != core::status::kDone &&
+                    step.status != core::status::kSkipped) {
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
+                         "Step " + step.id + " is " + step.status);
+                    return code;
+                }
+            }
+            const bool ready = acceptance_ok(item);
+            item.status = ready ? core::status::kDone : core::status::kPendingReview;
+            if (ready) item.finished_at = core::model::now_utc();
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.done", task_entity(item),
+                         core::status::kInProgress, item.status,
+                         ready ? "task done" : "waiting for human review");
+            succeed(ctx, ready ? "Finished " + item.id : "Submitted " + item.id + " for review",
+                    {{"task", item.id}, {"status", item.status}},
+                    ready ? std::vector<std::string>{"sele next",
+                                                     "sele task status " + item.id}
+                          : std::vector<std::string>{"sele task verify " + item.id + " A1",
+                                                     "sele task status " + item.id});
+            return 0;
+        });
+    done_cmd->add_option("id", done_args->id,
+                         "Task id (defaults to the current in-progress task)");
+    done_cmd->add_option("--plan", done_args->plan, "Plan id");
+    done_cmd->add_option("--line", done_args->line, "Line id");
+
+    auto approve_args = std::make_shared<SelectArgs>();
+    auto* approve_cmd = cli::add_command(
+        *task, global, exit_code, "approve", "Approve a pending task",
+        [approve_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, approve_args->id, approve_args->plan, approve_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kDone)) return code;
+            item.status = core::status::kDone;
+            item.finished_at = core::model::now_utc();
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.approve", task_entity(item),
+                         core::status::kPendingReview, item.status, approve_args->reason);
+            succeed(ctx, "Approved " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele next"});
+            return 0;
+        });
+    approve_cmd->add_option("id", approve_args->id, "Task id")->required();
+    approve_cmd->add_option("--plan", approve_args->plan, "Plan id");
+    approve_cmd->add_option("--line", approve_args->line, "Line id");
+    approve_cmd->add_option("--reason", approve_args->reason, "Decision reason")
+        ->default_val("approved");
+
+    auto fail_args = std::make_shared<FailArgs>();
+    auto* fail_cmd = cli::add_command(
+        *task, global, exit_code, "fail", "Mark a task failed",
+        [fail_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, fail_args->id, fail_args->plan, fail_args->line, item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kFailed)) return code;
+            item.status = core::status::kFailed;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.fail", task_entity(item),
+                         core::status::kInProgress, item.status, fail_args->reason);
+            succeed(ctx, "Failed " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task retry " + item.id});
+            return 0;
+        });
+    fail_cmd->add_option("id", fail_args->id, "Task id")->required();
+    fail_cmd->add_option("--plan", fail_args->plan, "Plan id");
+    fail_cmd->add_option("--line", fail_args->line, "Line id");
+    fail_cmd->add_option("--reason", fail_args->reason, "Failure reason")->required();
+
+    auto retry_args = std::make_shared<SelectArgs>();
+    auto* retry_cmd = cli::add_command(
+        *task, global, exit_code, "retry", "Retry a failed task",
+        [retry_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, retry_args->id, retry_args->plan, retry_args->line, item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.retry", task_entity(item),
+                         core::status::kFailed, item.status, "retry task");
+            succeed(ctx, "Retried " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task start " + item.id});
+            return 0;
+        });
+    retry_cmd->add_option("id", retry_args->id, "Task id")->required();
+    retry_cmd->add_option("--plan", retry_args->plan, "Plan id");
+    retry_cmd->add_option("--line", retry_args->line, "Line id");
+
+    auto block_args = std::make_shared<FailArgs>();
+    auto* block_cmd = cli::add_command(
+        *task, global, exit_code, "block", "Block a task",
+        [block_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, block_args->id, block_args->plan, block_args->line, item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kBlocked)) return code;
+            item.status = core::status::kBlocked;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.block", task_entity(item),
+                         core::status::kInProgress, item.status, block_args->reason);
+            succeed(ctx, "Blocked " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task unblock " + item.id});
+            return 0;
+        });
+    block_cmd->add_option("id", block_args->id, "Task id")->required();
+    block_cmd->add_option("--plan", block_args->plan, "Plan id");
+    block_cmd->add_option("--line", block_args->line, "Line id");
+    block_cmd->add_option("--reason", block_args->reason, "Block reason")->required();
+
+    auto unblock_args = std::make_shared<SelectArgs>();
+    auto* unblock_cmd = cli::add_command(
+        *task, global, exit_code, "unblock", "Unblock a task",
+        [unblock_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, unblock_args->id, unblock_args->plan, unblock_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.unblock", task_entity(item),
+                         core::status::kBlocked, item.status, unblock_args->reason);
+            succeed(ctx, "Unblocked " + item.id,
+                    {{"task", item.id}, {"status", item.status}},
+                    {"sele task start " + item.id});
+            return 0;
+        });
+    unblock_cmd->add_option("id", unblock_args->id, "Task id")->required();
+    unblock_cmd->add_option("--plan", unblock_args->plan, "Plan id");
+    unblock_cmd->add_option("--line", unblock_args->line, "Line id");
+    unblock_cmd->add_option("--reason", unblock_args->reason, "Decision reason")
+        ->default_val("unblock");
+
+    auto verify_args = std::make_shared<VerifyArgs>();
+    auto* verify_cmd = cli::add_command(
+        *task, global, exit_code, "verify", "Verify a task acceptance point",
+        [verify_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, verify_args->id, verify_args->plan, verify_args->line,
+                           item)) {
+                return code;
+            }
+            bool found = false;
+            for (auto& acceptance : item.acceptance) {
+                if (acceptance.id != verify_args->acceptance) continue;
+                acceptance.status = "pass";
+                acceptance.verified_by = verify_args->by;
+                acceptance.verified_at = core::model::now_utc();
+                found = true;
+                break;
+            }
+            if (!found) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Acceptance not found: " + verify_args->acceptance);
+                return code;
+            }
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, verify_args->by, "task.verify", task_entity(item),
+                         "unverified", "pass", verify_args->acceptance);
+            succeed(ctx, "Verified " + verify_args->acceptance + " on " + item.id,
+                    {{"task", item.id}, {"acceptance", verify_args->acceptance}},
+                    {"sele task done " + item.id});
+            return 0;
+        });
+    verify_cmd->add_option("id", verify_args->id, "Task id")->required();
+    verify_cmd->add_option("acceptance", verify_args->acceptance, "Acceptance id")->required();
+    verify_cmd->add_option("--plan", verify_args->plan, "Plan id");
+    verify_cmd->add_option("--line", verify_args->line, "Line id");
+    verify_cmd->add_option("--by", verify_args->by, "Verifier identity")->default_val("human");
+
+    auto locate_args = std::make_shared<LocateArgs>();
+    auto* locate_cmd = cli::add_command(
+        *task, global, exit_code, "locate", "Locate a task file",
+        [locate_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, locate_args->id, locate_args->plan, locate_args->line,
+                           item)) {
+                return code;
+            }
+            const auto path = core::store::line_path(ctx.paths, item.plan, item.line);
+            const auto relative = std::filesystem::relative(path, ctx.paths.sele).generic_string();
+            ctx.out.print_both(util::color::id(relative),
+                               {{"task", item.id},
+                                {"uid", item.uid},
+                                {"file", relative},
+                                {"plan", item.plan},
+                                {"line", item.line}});
+            return 0;
+        });
+    locate_cmd->add_option("id", locate_args->id, "Task id")->required();
+    locate_cmd->add_option("--plan", locate_args->plan, "Plan id");
+    locate_cmd->add_option("--line", locate_args->line, "Line id");
+
+    auto reject_args = std::make_shared<FailArgs>();
+    auto* reject_cmd = cli::add_command(
+        *task, global, exit_code, "reject", "Reject a pending task",
+        [reject_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, reject_args->id, reject_args->plan, reject_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.reject", task_entity(item),
+                         core::status::kPendingReview, item.status, reject_args->reason);
+            succeed(ctx, "Rejected " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task start " + item.id});
+            return 0;
+        });
+    reject_cmd->add_option("id", reject_args->id, "Task id")->required();
+    reject_cmd->add_option("--plan", reject_args->plan, "Plan id");
+    reject_cmd->add_option("--line", reject_args->line, "Line id");
+    reject_cmd->add_option("--reason", reject_args->reason, "Reject reason")->required();
+
+    auto update_args = std::make_shared<UpdateTaskArgs>();
+    auto* update_cmd = cli::add_command(
+        *task, global, exit_code, "update", "Update task metadata",
+        [update_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, update_args->id, update_args->plan, update_args->line,
+                           item)) {
+                return code;
+            }
+            if (!update_args->modules.empty()) item.modules = update_args->modules;
+            if (!update_args->review_policy.empty()) {
+                item.review_policy = update_args->review_policy;
+            }
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.update", task_entity(item), nullptr,
+                         item.review_policy, "update task");
+            succeed(ctx, "Updated " + item.id,
+                    {{"task", item.id},
+                     {"modules", item.modules},
+                     {"review_policy", item.review_policy}},
+                    {"sele task status " + item.id});
+            return 0;
+        });
+    update_cmd->add_option("id", update_args->id, "Task id")->required();
+    update_cmd->add_option("--plan", update_args->plan, "Plan id");
+    update_cmd->add_option("--line", update_args->line, "Line id");
+    update_cmd->add_option("--modules", update_args->modules, "Allowed modules")
+        ->delimiter(',');
+    update_cmd->add_option("--review-policy", update_args->review_policy, "strict|lenient|mixed")
+        ->check(CLI::IsMember({"strict", "lenient", "mixed"}));
+
+    auto status_args = std::make_shared<SelectArgs>();
+    auto* status_cmd = cli::add_command(
+        *task, global, exit_code, "status", "Show a task",
+        [status_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, status_args->id, status_args->plan, status_args->line,
+                           item)) {
+                return code;
+            }
+            ctx.out.print_both("Task " + item.id + " [" + item.status + "] " + item.title,
+                               core::model::to_json(item));
+            return 0;
+        });
+    status_cmd->add_option("id", status_args->id, "Task id")->required();
+    status_cmd->add_option("--plan", status_args->plan, "Plan id");
+    status_cmd->add_option("--line", status_args->line, "Line id");
+
+    auto list_args = std::make_shared<ListArgs>();
+    auto* list_cmd = cli::add_command(
+        *task, global, exit_code, "list", "List tasks",
+        [list_args](Context& ctx) {
+            std::vector<util::view::Row> rows;
+            for (const auto& item : core::store::load_tasks(ctx.paths)) {
+                if (!list_args->plan.empty() && item.plan != list_args->plan) continue;
+                if (!list_args->line.empty() && item.line != list_args->line) continue;
+                if (!list_args->all && item.status == core::status::kArchived) continue;
+                if (!list_args->status.empty() && item.status != list_args->status) continue;
+                util::view::Row row;
+                row.status = item.status;
+                row.key = item.plan + "." + item.line + "." + item.id;
+                row.title = item.title;
+                if (item.skipped_count > 0) {
+                    row.meta = "(skipped " + std::to_string(item.skipped_count) + ")";
+                }
+                row.data = {{"id", item.id},
+                            {"uid", item.uid},
+                            {"plan", item.plan},
+                            {"line", item.line},
+                            {"title", item.title},
+                            {"status", item.status},
+                            {"skipped_count", item.skipped_count},
+                            {"steps", item.steps.size()}};
+                rows.push_back(std::move(row));
+            }
+            ctx.out.print_both(
+                util::view::list_text(
+                    "Tasks",
+                    "No tasks match. Add one: sele task add \"<title>\" --line <line>",
+                    rows),
+                {{"command", "task.list"}, {"items", util::view::to_json(rows)}});
+            return 0;
+        });
+    list_cmd->add_option("--plan", list_args->plan, "Filter by plan");
+    list_cmd->add_option("--line", list_args->line, "Filter by line");
+    list_cmd->add_option("--status", list_args->status, "Filter by status");
+    list_cmd->add_flag("--include-archived", list_args->all, "Include archived tasks");
+
+    auto move_args = std::make_shared<MoveArgs>();
+    auto* move_cmd = cli::add_command(
+        *task, global, exit_code, "move", "Move a task to another line",
+        [move_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, move_args->id, "", move_args->line, item)) return code;
+            const std::string target_plan = move_args->plan.empty() ? item.plan : move_args->plan;
+            core::model::Line target;
+            if (!find_line_by_id(ctx, code, target_plan, move_args->to_line, target)) return code;
+            if (target.status != core::status::kActive) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Target line " + target.id + " is " + target.status + ", expected active");
+                return code;
+            }
+            if (target.plan == item.plan && target.id == item.line) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Task is already in that line");
+                return code;
+            }
+            for (const auto& candidate : core::store::load_tasks(ctx.paths)) {
+                if (candidate.plan == target.plan && candidate.line == target.id &&
+                    candidate.id == item.id) {
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
+                         "Task id already exists in target line: " + item.id);
+                    return code;
+                }
+            }
+            const auto source_path = core::store::line_path(ctx.paths, item.plan, item.line);
+            auto source = core::model::line_from_json(
+                nlohmann::json::parse(core::fsys::read_file(source_path)));
+            source.tasks.erase(
+                std::remove_if(source.tasks.begin(), source.tasks.end(),
+                               [&](const core::model::Task& candidate) {
+                                   return candidate.uid == item.uid;
+                               }),
+                source.tasks.end());
+            core::store::save_line(ctx.paths, source);
+            item.plan = target.plan;
+            item.line = target.id;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.move", task_entity(item), nullptr,
+                         item.plan + "." + item.line, "move task");
+            succeed(ctx, "Moved " + item.id + " to " + item.plan + "." + item.line,
+                    {{"task", item.id}, {"plan", item.plan}, {"line", item.line}},
+                    {"sele task locate " + item.id});
+            return 0;
+        });
+    move_cmd->add_option("id", move_args->id, "Task id")->required();
+    move_cmd->add_option("--to-line", move_args->to_line, "Target line id")->required();
+    move_cmd->add_option("--plan", move_args->plan, "Target plan id");
+    move_cmd->add_option("--line", move_args->line, "Source line id");
+
+    auto archive_args = std::make_shared<SelectArgs>();
+    auto* archive_cmd = cli::add_command(
+        *task, global, exit_code, "archive", "Archive a done task",
+        [archive_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, archive_args->id, archive_args->plan, archive_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kArchived)) return code;
+            item.status = core::status::kArchived;
+            item.archived_at = core::model::now_utc();
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.archive", task_entity(item),
+                         core::status::kDone, item.status, archive_args->reason);
+            succeed(ctx, "Archived " + item.id, {{"task", item.id}, {"status", item.status}});
+            return 0;
+        });
+    archive_cmd->add_option("id", archive_args->id, "Task id")->required();
+    archive_cmd->add_option("--plan", archive_args->plan, "Plan id");
+    archive_cmd->add_option("--line", archive_args->line, "Line id");
+    archive_cmd->add_option("--reason", archive_args->reason, "Decision reason")
+        ->default_val("archive task");
+
+    auto revive_args = std::make_shared<SelectArgs>();
+    auto* revive_cmd = cli::add_command(
+        *task, global, exit_code, "revive", "Revive an archived task",
+        [revive_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, revive_args->id, revive_args->plan, revive_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kTodo)) return code;
+            item.status = core::status::kTodo;
+            item.archived_at.clear();
+            item.archived_git_head.clear();
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.revive", task_entity(item),
+                         core::status::kArchived, item.status, revive_args->reason);
+            succeed(ctx, "Revived " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task start " + item.id});
+            return 0;
+        });
+    revive_cmd->add_option("id", revive_args->id, "Task id")->required();
+    revive_cmd->add_option("--plan", revive_args->plan, "Plan id");
+    revive_cmd->add_option("--line", revive_args->line, "Line id");
+    revive_cmd->add_option("--reason", revive_args->reason, "Decision reason")
+        ->default_val("revive task");
+}

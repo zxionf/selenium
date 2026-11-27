@@ -6,6 +6,21 @@ anything else with exit code 4.
 
 ## 0.22.x — structural hardening
 
+### 0.22.41
+- Split the monolithic command files: `task.cpp` and `step.cpp` now only declare the
+  command group and its view; subcommands live in `task_commands.cpp` /
+  `step_commands.cpp`, with shared structs/helpers in `task_shared.hpp` /
+  `step_shared.hpp`.
+- `task.cpp` is 171 lines and `step.cpp` is 164 lines.
+
+### 0.22.40
+- M2-5 closed: `util/view` (`Row`, `text`, `list_text`, `to_json`) backs the
+  plan/line/task/step list output, so text and JSON come from one row model.
+
+### 0.22.38–0.22.39
+- Added `util/view`; migrated `plan/line/task list`; `step list` now prints one
+  line per step and marks the current step with `*`.
+
 ### 0.22.36
 - Removed the redundant `src/cli/commands.hpp`; command declarations live in
   `src/cli/common.hpp`.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(sele VERSION 0.22.40 LANGUAGES CXX)
+project(sele VERSION 0.22.41 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
@@ -77,7 +77,9 @@ add_executable(sele
     src/cli/plan.cpp
     src/cli/line.cpp
     src/cli/task.cpp
+    src/cli/task_commands.cpp
     src/cli/step.cpp
+    src/cli/step_commands.cpp
     src/cli/query.cpp
     src/cli/git.cpp
     src/cli/cache.cpp

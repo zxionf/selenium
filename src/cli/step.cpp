@@ -339,156 +339,144 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     start_cmd->add_option("--line", start_args->line, "Line id");
 
     auto done_args = std::make_shared<DoneArgs>();
-    auto* done_cmd = step->add_subcommand("done", "Finish a step");
-    add_global_opts(done_cmd, global);
+    auto* done_cmd = cli::add_command(
+        *step, global, exit_code, "done", "Finish a step",
+        [done_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task_or_current(ctx, code, done_args->task, done_args->plan,
+                                      done_args->line, task)) {
+                return code;
+            }
+            core::model::Step* item = nullptr;
+            if (done_args->step.empty()) {
+                item = active_step(task);
+                if (item == nullptr) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR,
+                         "No step is in progress in task " + task.id,
+                         "Pass a step id, or run sele step list " + task.id);
+                    return code;
+                }
+            } else {
+                item = find_step(task, done_args->step);
+            }
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Step not found: " + done_args->step);
+                return code;
+            }
+            if (item->locked) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Step " + item->id + " is locked: " + item->lock_reason);
+                return code;
+            }
+            const std::string target = item->requires_review ? core::status::kPendingReview
+                                                             : core::status::kDone;
+            if (!transition_step(ctx, code, *item, target)) return code;
+            item->status = target;
+            if (task.current_step == item->id) task.current_step.clear();
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "agent", "step.done", step_entity(task, *item),
+                         core::status::kInProgress, item->status, "finish step");
+            succeed(ctx, "Finished " + item->id + " in " + task.id,
+                    {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                    {"sele step start " + task.id, "sele task done " + task.id});
+            return 0;
+        });
     done_cmd->add_option("task", done_args->task,
                          "Task id (defaults to the current in-progress task)");
     done_cmd->add_option("step", done_args->step,
                          "Step id (defaults to the current in-progress step)");
     done_cmd->add_option("--plan", done_args->plan, "Plan id");
     done_cmd->add_option("--line", done_args->line, "Line id");
-    done_cmd->callback([&global, &exit_code, done_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task_or_current(*ctx, exit_code, done_args->task, done_args->plan,
-                                  done_args->line, task)) {
-            return;
-        }
-        core::model::Step* item = nullptr;
-        if (done_args->step.empty()) {
-            item = active_step(task);
-            if (item == nullptr) {
-                fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                     "No step is in progress in task " + task.id,
-                     "Pass a step id, or run sele step list " + task.id);
-                return;
-            }
-        } else {
-            item = find_step(task, done_args->step);
-        }
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + done_args->step);
-            return;
-        }
-        if (item->locked) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Step " + item->id + " is locked: " + item->lock_reason);
-            return;
-        }
-        const std::string target = item->requires_review ? core::status::kPendingReview
-                                                         : core::status::kDone;
-        if (!transition_step(*ctx, exit_code, *item, target)) return;
-        item->status = target;
-        if (task.current_step == item->id) task.current_step.clear();
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "agent", "step.done", step_entity(task, *item),
-                         core::status::kInProgress, item->status, "finish step");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Finished " + item->id + " in " + task.id,
-                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
-                {"sele step start " + task.id, "sele task done " + task.id});
-    });
 
     auto skip_args = std::make_shared<SkipArgs>();
-    auto* skip_cmd = step->add_subcommand("skip", "Skip a step");
-    add_global_opts(skip_cmd, global);
+    auto* skip_cmd = cli::add_command(
+        *step, global, exit_code, "skip", "Skip a step",
+        [skip_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, skip_args->task, skip_args->plan, skip_args->line, task)) {
+                return code;
+            }
+            auto* item = find_step(task, skip_args->step);
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Step not found: " + skip_args->step);
+                return code;
+            }
+            if (item->locked) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Step " + item->id + " is locked: " + item->lock_reason);
+                return code;
+            }
+            if (!transition_step(ctx, code, *item, core::status::kSkipped)) return code;
+            item->status = core::status::kSkipped;
+            item->skipped_reason = skip_args->reason;
+            if (task.current_step == item->id) task.current_step.clear();
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "agent", "step.skip", step_entity(task, *item),
+                         core::status::kTodo, item->status, skip_args->reason);
+            succeed(ctx, "Skipped " + item->id + " in " + task.id,
+                    {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                    {"sele step start " + task.id});
+            return 0;
+        });
     skip_cmd->add_option("task", skip_args->task, "Task id")->required();
     skip_cmd->add_option("step", skip_args->step, "Step id")->required();
     skip_cmd->add_option("--plan", skip_args->plan, "Plan id");
     skip_cmd->add_option("--line", skip_args->line, "Line id");
     skip_cmd->add_option("--reason", skip_args->reason, "Skip reason")->required();
-    skip_cmd->callback([&global, &exit_code, skip_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, skip_args->task, skip_args->plan, skip_args->line, task)) {
-            return;
-        }
-        auto* item = find_step(task, skip_args->step);
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + skip_args->step);
-            return;
-        }
-        if (item->locked) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Step " + item->id + " is locked: " + item->lock_reason);
-            return;
-        }
-        if (!transition_step(*ctx, exit_code, *item, core::status::kSkipped)) return;
-        item->status = core::status::kSkipped;
-        item->skipped_reason = skip_args->reason;
-        if (task.current_step == item->id) task.current_step.clear();
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "agent", "step.skip", step_entity(task, *item),
-                         core::status::kTodo,
-                         item->status, skip_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Skipped " + item->id + " in " + task.id,
-                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
-                {"sele step start " + task.id});
-    });
 
     auto goto_args = std::make_shared<GotoArgs>();
-    auto* goto_cmd = step->add_subcommand("goto", "Jump to a step; skipped steps are recorded");
-    add_global_opts(goto_cmd, global);
+    auto* goto_cmd = cli::add_command(
+        *step, global, exit_code, "goto", "Jump to a step; skipped steps are recorded",
+        [goto_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, goto_args->task, goto_args->plan, goto_args->line, task)) {
+                return code;
+            }
+            if (task.status != core::status::kInProgress) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Task " + task.id + " is " + task.status + ", expected in_progress");
+                return code;
+            }
+            auto* target = find_step(task, goto_args->step);
+            if (target == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Step not found: " + goto_args->step);
+                return code;
+            }
+            if (target->status != core::status::kTodo) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Target step " + target->id + " is " + target->status + ", expected todo");
+                return code;
+            }
+            for (auto& item : task.steps) {
+                if (item.id == target->id) continue;
+                if (item.status == core::status::kTodo ||
+                    item.status == core::status::kInProgress) {
+                    item.status = core::status::kSkipped;
+                    item.skipped_reason = "jumped to " + target->id;
+                    item.jump_meta = goto_args->reason;
+                    append_event(ctx.paths, "agent", "step.skip", step_entity(task, item),
+                                 core::status::kTodo, item.status, "jump to " + target->id);
+                }
+            }
+            target->status = core::status::kInProgress;
+            task.current_step = target->id;
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "agent", "step.goto", step_entity(task, *target), nullptr,
+                         target->status, goto_args->reason);
+            succeed(ctx, "Jumped to " + target->id + " in " + task.id,
+                    {{"task", task.id}, {"step", target->id}, {"status", target->status}},
+                    {"sele step done " + task.id + " " + target->id});
+            return 0;
+        });
     goto_cmd->add_option("task", goto_args->task, "Task id")->required();
     goto_cmd->add_option("step", goto_args->step, "Target step id")->required();
     goto_cmd->add_option("--plan", goto_args->plan, "Plan id");
     goto_cmd->add_option("--line", goto_args->line, "Line id");
     goto_cmd->add_option("--reason", goto_args->reason, "Jump reason")->required();
-    goto_cmd->callback([&global, &exit_code, goto_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, goto_args->task, goto_args->plan, goto_args->line, task)) {
-            return;
-        }
-        if (task.status != core::status::kInProgress) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Task " + task.id + " is " + task.status + ", expected in_progress");
-            return;
-        }
-        auto* target = find_step(task, goto_args->step);
-        if (target == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + goto_args->step);
-            return;
-        }
-        if (target->status != core::status::kTodo) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Target step " + target->id + " is " + target->status + ", expected todo");
-            return;
-        }
-        for (auto& item : task.steps) {
-            if (item.id == target->id) continue;
-            if (item.status == core::status::kTodo ||
-                item.status == core::status::kInProgress) {
-                item.status = core::status::kSkipped;
-                item.skipped_reason = "jumped to " + target->id;
-                item.jump_meta = goto_args->reason;
-                append_event(ctx->paths, "agent", "step.skip", step_entity(task, item),
-                             core::status::kTodo, item.status, "jump to " + target->id);
-            }
-        }
-        target->status = core::status::kInProgress;
-        task.current_step = target->id;
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "agent", "step.goto", step_entity(task, *target), nullptr,
-                         target->status, goto_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Jumped to " + target->id + " in " + task.id,
-                {{"task", task.id}, {"step", target->id}, {"status", target->status}},
-                {"sele step done " + task.id + " " + target->id});
-    });
 
     auto lock_args = std::make_shared<SkipArgs>();
     auto* lock_cmd = cli::add_command(

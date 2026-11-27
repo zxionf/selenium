@@ -26,8 +26,19 @@ namespace core::store {
 namespace {
 
 constexpr auto kLockPoll = std::chrono::milliseconds(10);
-constexpr auto kLockTimeout = std::chrono::seconds(5);
 constexpr auto kStaleAfter = std::chrono::minutes(10);
+
+std::chrono::milliseconds lock_timeout() {
+    const char* value = std::getenv("SELE_LOCK_TIMEOUT_MS");
+    if (value != nullptr) {
+        try {
+            const int ms = std::stoi(value);
+            if (ms >= 100 && ms <= 60000) return std::chrono::milliseconds(ms);
+        } catch (...) {
+        }
+    }
+    return std::chrono::seconds(5);
+}
 
 // Bumped by every entity write so the in-process snapshot can be reused.
 std::atomic<std::uint64_t> g_generation{0};
@@ -56,7 +67,7 @@ class Lock {
 public:
     explicit Lock(const Paths& paths) : dir_(paths.cache / "sele.lock") {
         core::fsys::ensure_dir(paths.cache);
-        const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
+        const auto deadline = std::chrono::steady_clock::now() + lock_timeout();
         while (true) {
             std::error_code ec;
             if (std::filesystem::create_directory(dir_, ec)) {

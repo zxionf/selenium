@@ -75,7 +75,7 @@ Examples:
   sele completion bash > ~/.sele-completion.bash
 
 Exit codes: 0 ok | 1 usage | 2 state conflict | 3 check failed | 4 environment
-Environment: NO_COLOR, CLICOLOR_FORCE, SELE_NO_HINTS
+Environment: NO_COLOR, CLICOLOR_FORCE, SELE_NO_HINTS, SELE_LOCK_TIMEOUT_MS
 Flags: --output text|json  --color auto|always|never  --no-hints
 )");
     try {

@@ -4,8 +4,8 @@
 
 它只做三件事：**记录意图、记录进度、留下证据**。所有状态存放在工具私有目录 `.sele/`（类比 `.git/`），只能通过 `sele` 命令读写。
 
-> 当前版本 **0.22.3**。**只支持当前 `.sele` 结构**：结构不匹配会直接拒绝（退出码 4），不提供迁移。
-> 0.22.3 实现说明见 [`docs/todo.md`](docs/todo.md)；`docs/sele-0.21.3*.md` 仍是行为基线文档。
+> 当前版本 **0.22.4**。**只支持当前 `.sele` 结构**：结构不匹配会直接拒绝（退出码 4），不提供迁移。
+> 0.22.4 实现说明见 [`docs/todo.md`](docs/todo.md)；`docs/sele-0.21.3*.md` 仍是行为基线文档。
 
 ## 特性
 
@@ -16,7 +16,7 @@
 - **审核分层**：`strict` / `lenient` / `mixed`，未满足时自动转 `pending_review`。
 - **可审计**：`log.jsonl` append-only，`sele log` 可查。
 - **可脚本化**：所有命令支持 `--root` 与 `--output text|json`，退出码固定。
-- **并发安全**：写操作持 `.sele` 锁，`Task.rev` 拒绝陈旧写入。
+- **并发安全**：写操作持 `.sele` 锁，`Task.rev` 拒绝陈旧写入；等待超时可用 `SELE_LOCK_TIMEOUT_MS` 调整。
 - **人体工学**：上下文自动推断、可省略当前 task/step、成功提示下一步、彩色输出（`--color auto|always|never`，`--no-hints`）。
 - **补全**：`sele completion bash|zsh|fish`。
 
@@ -107,7 +107,7 @@ sele task done
 ```
 
 完整参数见 `sele <命令> --help`；实现说明见 [`docs/sele-0.21.3.md`](docs/sele-0.21.3.md)。
-0.22.3 的行为变化（颜色、上下文默认、`--next`、并发保护）见 [`docs/todo.md`](docs/todo.md)。
+0.22.4 的行为变化（颜色、上下文默认、`--next`、并发保护）见 [`docs/todo.md`](docs/todo.md)。
 
 ## 文档
 

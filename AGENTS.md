@@ -1,12 +1,12 @@
 # AGENTS.md
 
 `sele`：管理 `.sele/` 四层任务体系的 C++20 CLI（Plan → Line → Task → Step）。
-当前版本 **0.22.36**，**只支持当前 `.sele` 结构**：结构不匹配会被直接拒绝（退出码 4）。
+当前版本 **0.22.37**，**只支持当前 `.sele` 结构**：结构不匹配会被直接拒绝（退出码 4）。
 
 ## 入口
 
 1. **agent 契约：`.sele/CONTRACT.md`（不可违反清单，优先阅读）**。
-2. 操作手册：`docs/sele-0.21.3-agent.md`（0.21.3 行为基线）；0.22.36 变更见 `docs/todo.md`。
+2. 操作手册：`docs/sele-0.21.3-agent.md`（0.21.3 行为基线）；0.22.37 变更见 `docs/todo.md`。
 3. 接口规范：`docs/sele-f.md`；概念语义：`docs/sele-f-d.md`。
 4. 当前状态：`sele status --output json`、`sele next --output json`、`sele task`、`sele step`。
 5. `.sele/` 是工具私有目录，只通过 `sele` 命令读写；不要手改。

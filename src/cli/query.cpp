@@ -101,7 +101,8 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             if (next_args->resume) {
                 std::stable_sort(ready.begin(), ready.end(),
                                  [](const core::model::Task& left, const core::model::Task& right) {
-                                     return left.status == "paused" && right.status != "paused";
+                                     return left.status == core::status::kPaused &&
+                                            right.status != core::status::kPaused;
                                  });
             }
             std::stable_sort(ready.begin(), ready.end(),
@@ -116,7 +117,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             nlohmann::json items = nlohmann::json::array();
             std::string current;
             for (const auto& task : tasks) {
-                if (task.status == "in_progress") current = task.id;
+                if (task.status == core::status::kInProgress) current = task.id;
             }
 
             std::vector<std::string> blocked;
@@ -130,7 +131,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 for (const auto& plan : plans) {
                     if (!next_args->plan.empty() && plan.id != next_args->plan) continue;
                     saw_plan = true;
-                    if (plan.status != "active") {
+                    if (plan.status != core::status::kActive) {
                         blocked.push_back("plan " + plan.id + " is " + plan.status +
                                           " (run sele plan submit/approve)");
                     }
@@ -142,7 +143,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 for (const auto& line : lines) {
                     if (!next_args->plan.empty() && line.plan != next_args->plan) continue;
                     if (!next_args->line.empty() && line.id != next_args->line) continue;
-                    if (line.status != "active") {
+                    if (line.status != core::status::kActive) {
                         blocked.push_back("line " + line.plan + "." + line.id + " is " +
                                           line.status + " (run sele line activate " + line.id +
                                           ")");
@@ -150,11 +151,12 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 }
                 for (const auto& task : tasks) {
                     if (!in_scope(task)) continue;
-                    if (task.status == "in_progress") {
+                    if (task.status == core::status::kInProgress) {
                         blocked.push_back("task " + task.id +
                                           " is in progress (finish or pause it)");
                     }
-                    if (task.status != "todo" && task.status != "paused") continue;
+                    if (task.status != core::status::kTodo && task.status != core::status::kPaused)
+                        continue;
                     for (const auto& dep : task.depends) {
                         if (dep.value("type", "") != "task") continue;
                         const auto dep_uid = dep.value("uid", "");
@@ -166,8 +168,8 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                     ? candidate.uid == dep_uid
                                     : (candidate.id == dep_id && candidate.plan == task.plan &&
                                        candidate.line == task.line);
-                            if (matches && (candidate.status == "done" ||
-                                            candidate.status == "archived")) {
+                            if (matches && (candidate.status == core::status::kDone ||
+                                            candidate.status == core::status::kArchived)) {
                                 done = true;
                                 break;
                             }
@@ -245,14 +247,14 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& task : tasks) {
                 if (!plan_id.empty() && task.plan != plan_id) continue;
                 task_counts[task.status] = task_counts.value(task.status, 0) + 1;
-                if (task.status == "in_progress") current = task.id;
+                if (task.status == core::status::kInProgress) current = task.id;
             }
 
             const auto config = core::config::load(ctx->paths);
             nlohmann::json warnings = nlohmann::json::array();
             for (const auto& task : tasks) {
                 if (!plan_id.empty() && task.plan != plan_id) continue;
-                if (task.status != "paused") continue;
+                if (task.status != core::status::kPaused) continue;
                 if (task.skipped_count >= config.escalate_after_skips) {
                     warnings.push_back(task.id + " skipped " +
                                        std::to_string(task.skipped_count) + " times (escalate)");
@@ -339,7 +341,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                                 {"goal", line.goal}, {"tasks", nlohmann::json::array()}};
                     for (const auto& task : tasks) {
                         if (task.plan != plan.id || task.line != line.id) continue;
-                        if (!tree_args->all && task.status == "archived") continue;
+                        if (!tree_args->all && task.status == core::status::kArchived) continue;
                         text << "    " << util::color::id(task.id) << " ["
                              << util::color::status(task.status) << "] " << task.title << "\n";
                         nlohmann::json task_item = {{"id", task.id},
@@ -566,9 +568,10 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                            dep.value("id", dep.value("uid", "")));
                     }
                 }
-                if (task.status == "done") {
+                if (task.status == core::status::kDone) {
                     for (const auto& step : task.steps) {
-                        if (step.status != "done" && step.status != "skipped") {
+                        if (step.status != core::status::kDone &&
+                            step.status != core::status::kSkipped) {
                             problems.push_back("done task " + task.id + " has step " + step.id +
                                                " " + step.status);
                         }

@@ -4,6 +4,7 @@
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/store.hpp"
+#include "core/status.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -47,7 +48,8 @@ void register_agent_cmd(CLI::App& app, GlobalOptions& global, int& exit_code) {
 
         const core::model::Task* current = nullptr;
         for (const auto& task : tasks) {
-            if (task.id != args->task && args->task.empty() && task.status != "in_progress") {
+            if (task.id != args->task && args->task.empty() &&
+                task.status != core::status::kInProgress) {
                 continue;
             }
             if (!args->task.empty() && task.id != args->task) continue;

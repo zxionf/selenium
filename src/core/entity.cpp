@@ -1,4 +1,5 @@
 #include "core/entity.hpp"
+#include "core/status.hpp"
 
 #include <chrono>
 #include <ctime>
@@ -202,7 +203,7 @@ Step step_from_json(const nlohmann::json& value) {
     result.id = string_or(value, "id", "");
     result.title = string_or(value, "title", "");
     result.desc = string_or(value, "desc", "");
-    result.status = string_or(value, "status", "todo");
+    result.status = string_or(value, "status", core::status::kTodo);
     result.skipped_reason = string_or(value, "skipped_reason", "");
     result.jump_meta = string_or(value, "jump_meta", "");
     result.requires_review = bool_or(value, "requires_review", false);
@@ -222,7 +223,7 @@ Task task_from_json(const nlohmann::json& value) {
     result.line = string_or(value, "line", "");
     result.title = string_or(value, "title", "");
     result.goal = string_or(value, "goal", "");
-    result.status = string_or(value, "status", "todo");
+    result.status = string_or(value, "status", core::status::kTodo);
     result.review_policy = string_or(value, "review_policy", "mixed");
     result.current_step = string_or(value, "current_step", "");
     if (const auto found = value.find("skipped_count"); found != value.end() &&
@@ -264,7 +265,7 @@ Line line_from_json(const nlohmann::json& value) {
     result.id = string_or(value, "id", "");
     result.plan = string_or(value, "plan", "");
     result.goal = string_or(value, "goal", "");
-    result.status = string_or(value, "status", "draft");
+    result.status = string_or(value, "status", core::status::kDraft);
     result.created_at = string_or(value, "created_at", "");
     if (const auto found = value.find("modules"); found != value.end() && found->is_array()) {
         result.modules = found->get<std::vector<std::string>>();
@@ -285,7 +286,7 @@ Plan plan_from_json(const nlohmann::json& value) {
     Plan result;
     result.id = string_or(value, "id", "");
     result.goal = string_or(value, "goal", "");
-    result.status = string_or(value, "status", "draft");
+    result.status = string_or(value, "status", core::status::kDraft);
     result.created_at = string_or(value, "created_at", "");
     result.approved_by = string_or(value, "approved_by", "");
     result.approved_at = string_or(value, "approved_at", "");

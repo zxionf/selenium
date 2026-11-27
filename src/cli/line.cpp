@@ -195,11 +195,12 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Line item;
         if (!load_line(*ctx, exit_code, activate_args->plan, activate_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, "active")) return;
-        item.status = "active";
+        if (!transition_line(*ctx, exit_code, item, core::status::kActive)) return;
+        item.status = core::status::kActive;
         try {
             core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.activate", line_entity(item), "draft",
+            append_event(ctx->paths, "human", "line.activate", line_entity(item),
+                         core::status::kDraft,
                          item.status, activate_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -334,7 +335,8 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         item.status = core::status::kDone;
         try {
             core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.done", line_entity(item), "active",
+            append_event(ctx->paths, "human", "line.done", line_entity(item),
+                         core::status::kActive,
                          item.status, done_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -359,7 +361,8 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         item.status = core::status::kBlocked;
         try {
             core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.block", line_entity(item), "active",
+            append_event(ctx->paths, "human", "line.block", line_entity(item),
+                         core::status::kActive,
                          item.status, block_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -379,11 +382,12 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Line item;
         if (!load_line(*ctx, exit_code, unblock_args->plan, unblock_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, "active")) return;
-        item.status = "active";
+        if (!transition_line(*ctx, exit_code, item, core::status::kActive)) return;
+        item.status = core::status::kActive;
         try {
             core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.unblock", line_entity(item), "blocked",
+            append_event(ctx->paths, "human", "line.unblock", line_entity(item),
+                         core::status::kBlocked,
                          item.status, "unblock");
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -408,7 +412,8 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         item.status = core::status::kAbandoned;
         try {
             core::store::save_line(ctx->paths, item);
-            append_event(ctx->paths, "human", "line.abandon", line_entity(item), "active",
+            append_event(ctx->paths, "human", "line.abandon", line_entity(item),
+                         core::status::kActive,
                          item.status, abandon_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());

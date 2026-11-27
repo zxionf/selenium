@@ -5,6 +5,7 @@
 #include "core/event.hpp"
 #include "core/fs.hpp"
 #include "core/git.hpp"
+#include "core/status.hpp"
 #include "util/color.hpp"
 
 #include <cstdlib>
@@ -103,7 +104,7 @@ bool load_current_task(Context& ctx, int& exit_code, core::model::Task& out) {
     std::vector<core::model::Task> matches;
     try {
         for (const auto& task : core::store::load_tasks(ctx.paths)) {
-            if (task.status == "in_progress") matches.push_back(task);
+            if (task.status == core::status::kInProgress) matches.push_back(task);
         }
     } catch (const std::exception& error) {
         fail(ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -172,18 +173,19 @@ std::vector<core::model::Task> topo_sort(std::vector<core::model::Task> tasks) {
 bool task_ready(const core::model::Task& task, const std::vector<core::model::Plan>& plans,
                 const std::vector<core::model::Line>& lines,
                 const std::vector<core::model::Task>& tasks) {
-    if (task.status != "todo" && task.status != "paused") return false;
+    if (task.status != core::status::kTodo && task.status != core::status::kPaused) return false;
     for (const auto& candidate : tasks) {
-        if (candidate.status == "in_progress") return false;
+        if (candidate.status == core::status::kInProgress) return false;
     }
     bool plan_ok = false;
     for (const auto& plan : plans) {
-        if (plan.id == task.plan && plan.status == "active") plan_ok = true;
+        if (plan.id == task.plan && plan.status == core::status::kActive) plan_ok = true;
     }
     if (!plan_ok) return false;
     bool line_ok = false;
     for (const auto& line : lines) {
-        if (line.plan == task.plan && line.id == task.line && line.status == "active") {
+        if (line.plan == task.plan && line.id == task.line &&
+            line.status == core::status::kActive) {
             line_ok = true;
         }
     }
@@ -200,7 +202,8 @@ bool task_ready(const core::model::Task& task, const std::vector<core::model::Pl
             const bool by_name = dep_uid.empty() && candidate.id == dep_id &&
                                  candidate.plan == dep_plan && candidate.line == dep_line;
             if ((by_uid || by_name) &&
-                (candidate.status == "done" || candidate.status == "archived")) {
+                (candidate.status == core::status::kDone ||
+                 candidate.status == core::status::kArchived)) {
                 done = true;
                 break;
             }

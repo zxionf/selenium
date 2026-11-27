@@ -5,6 +5,7 @@
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/state.hpp"
+#include "core/status.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
 #include "util/text.hpp"
@@ -39,11 +40,11 @@ core::model::Step* first_step_with_status(core::model::Task& task, const std::st
 core::model::Step* active_step(core::model::Task& task) {
     if (!task.current_step.empty()) {
         auto* step = find_step(task, task.current_step);
-        if (step != nullptr && step->status == "in_progress") return step;
+        if (step != nullptr && step->status == core::status::kInProgress) return step;
     }
     core::model::Step* found = nullptr;
     for (auto& step : task.steps) {
-        if (step.status != "in_progress") continue;
+        if (step.status != core::status::kInProgress) continue;
         if (found != nullptr) return nullptr;
         found = &step;
     }
@@ -167,7 +168,7 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                     selected.push_back(task);
                     continue;
                 }
-                if (task.status == "in_progress") selected.push_back(task);
+                if (task.status == core::status::kInProgress) selected.push_back(task);
             }
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -242,7 +243,7 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         core::model::Step item;
         item.id = next_step_id(task);
         item.title = add_args->title;
-        item.status = "todo";
+        item.status = core::status::kTodo;
         item.requires_review = add_args->requires_review;
 
         if (!add_args->after.empty()) {
@@ -294,14 +295,14 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                   start_args->line, task)) {
             return;
         }
-        if (task.status != "in_progress") {
+        if (task.status != core::status::kInProgress) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Task " + task.id + " is " + task.status + ", expected in_progress");
             return;
         }
         core::model::Step* item = nullptr;
         if (start_args->step.empty()) {
-            item = first_step_with_status(task, "todo");
+            item = first_step_with_status(task, core::status::kTodo);
             if (item == nullptr) {
                 fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
                      "Task " + task.id + " has no todo step",
@@ -320,19 +321,20 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step " + item->id + " is locked: " + item->lock_reason);
             return;
         }
-        if (!transition_step(*ctx, exit_code, *item, "in_progress")) return;
+        if (!transition_step(*ctx, exit_code, *item, core::status::kInProgress)) return;
         for (const auto& other : task.steps) {
-            if (other.id != item->id && other.status == "in_progress") {
+            if (other.id != item->id && other.status == core::status::kInProgress) {
                 fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                      "Step " + other.id + " is already in_progress (I2)");
                 return;
             }
         }
-        item->status = "in_progress";
+        item->status = core::status::kInProgress;
         task.current_step = item->id;
         if (!save_task(*ctx, exit_code, task)) return;
         try {
-            append_event(ctx->paths, "agent", "step.start", step_entity(task, *item), "todo",
+            append_event(ctx->paths, "agent", "step.start", step_entity(task, *item),
+                         core::status::kTodo,
                          item->status, "start step");
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -380,14 +382,15 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step " + item->id + " is locked: " + item->lock_reason);
             return;
         }
-        const std::string target = item->requires_review ? "pending_review" : "done";
+        const std::string target = item->requires_review ? core::status::kPendingReview
+                                                         : core::status::kDone;
         if (!transition_step(*ctx, exit_code, *item, target)) return;
         item->status = target;
         if (task.current_step == item->id) task.current_step.clear();
         if (!save_task(*ctx, exit_code, task)) return;
         try {
             append_event(ctx->paths, "agent", "step.done", step_entity(task, *item),
-                         "in_progress", item->status, "finish step");
+                         core::status::kInProgress, item->status, "finish step");
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -421,13 +424,14 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step " + item->id + " is locked: " + item->lock_reason);
             return;
         }
-        if (!transition_step(*ctx, exit_code, *item, "skipped")) return;
-        item->status = "skipped";
+        if (!transition_step(*ctx, exit_code, *item, core::status::kSkipped)) return;
+        item->status = core::status::kSkipped;
         item->skipped_reason = skip_args->reason;
         if (task.current_step == item->id) task.current_step.clear();
         if (!save_task(*ctx, exit_code, task)) return;
         try {
-            append_event(ctx->paths, "agent", "step.skip", step_entity(task, *item), "todo",
+            append_event(ctx->paths, "agent", "step.skip", step_entity(task, *item),
+                         core::status::kTodo,
                          item->status, skip_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -452,7 +456,7 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         if (!load_task(*ctx, exit_code, goto_args->task, goto_args->plan, goto_args->line, task)) {
             return;
         }
-        if (task.status != "in_progress") {
+        if (task.status != core::status::kInProgress) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Task " + task.id + " is " + task.status + ", expected in_progress");
             return;
@@ -462,22 +466,23 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + goto_args->step);
             return;
         }
-        if (target->status != "todo") {
+        if (target->status != core::status::kTodo) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Target step " + target->id + " is " + target->status + ", expected todo");
             return;
         }
         for (auto& item : task.steps) {
             if (item.id == target->id) continue;
-            if (item.status == "todo" || item.status == "in_progress") {
-                item.status = "skipped";
+            if (item.status == core::status::kTodo ||
+                item.status == core::status::kInProgress) {
+                item.status = core::status::kSkipped;
                 item.skipped_reason = "jumped to " + target->id;
                 item.jump_meta = goto_args->reason;
                 append_event(ctx->paths, "agent", "step.skip", step_entity(task, item),
-                             "todo", item.status, "jump to " + target->id);
+                             core::status::kTodo, item.status, "jump to " + target->id);
             }
         }
-        target->status = "in_progress";
+        target->status = core::status::kInProgress;
         task.current_step = target->id;
         if (!save_task(*ctx, exit_code, task)) return;
         try {
@@ -552,7 +557,7 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         if (!save_task(*ctx, exit_code, task)) return;
         try {
             append_event(ctx->paths, "human", "step.unlock", step_entity(task, *item),
-                         "locked", "todo", "unlock step");
+                         "locked", core::status::kTodo, "unlock step");
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -588,12 +593,12 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step " + item->id + " is locked: " + item->lock_reason);
             return;
         }
-        if (!transition_step(*ctx, exit_code, *item, "failed")) return;
-        item->status = "failed";
+        if (!transition_step(*ctx, exit_code, *item, core::status::kFailed)) return;
+        item->status = core::status::kFailed;
         if (!save_task(*ctx, exit_code, task)) return;
         try {
             append_event(ctx->paths, "agent", "step.fail", step_entity(task, *item),
-                         "in_progress", item->status, fail_step_args->reason);
+                         core::status::kInProgress, item->status, fail_step_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -629,12 +634,12 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step " + item->id + " is locked: " + item->lock_reason);
             return;
         }
-        if (!transition_step(*ctx, exit_code, *item, "blocked")) return;
-        item->status = "blocked";
+        if (!transition_step(*ctx, exit_code, *item, core::status::kBlocked)) return;
+        item->status = core::status::kBlocked;
         if (!save_task(*ctx, exit_code, task)) return;
         try {
             append_event(ctx->paths, "agent", "step.block", step_entity(task, *item),
-                         "in_progress", item->status, block_step_args->reason);
+                         core::status::kInProgress, item->status, block_step_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -664,13 +669,13 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step not found: " + unblock_step_args->step);
             return;
         }
-        if (!transition_step(*ctx, exit_code, *item, "in_progress")) return;
-        item->status = "in_progress";
+        if (!transition_step(*ctx, exit_code, *item, core::status::kInProgress)) return;
+        item->status = core::status::kInProgress;
         task.current_step = item->id;
         if (!save_task(*ctx, exit_code, task)) return;
         try {
             append_event(ctx->paths, "human", "step.unblock", step_entity(task, *item),
-                         "blocked", item->status, "unblock step");
+                         core::status::kBlocked, item->status, "unblock step");
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -700,12 +705,12 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step not found: " + approve_args->step);
             return;
         }
-        if (!transition_step(*ctx, exit_code, *item, "done")) return;
-        item->status = "done";
+        if (!transition_step(*ctx, exit_code, *item, core::status::kDone)) return;
+        item->status = core::status::kDone;
         if (!save_task(*ctx, exit_code, task)) return;
         try {
             append_event(ctx->paths, "human", "step.approve", step_entity(task, *item),
-                         "pending_review", item->status, "approved");
+                         core::status::kPendingReview, item->status, "approved");
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -736,13 +741,13 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step not found: " + reject_args->step);
             return;
         }
-        if (!transition_step(*ctx, exit_code, *item, "in_progress")) return;
-        item->status = "in_progress";
+        if (!transition_step(*ctx, exit_code, *item, core::status::kInProgress)) return;
+        item->status = core::status::kInProgress;
         task.current_step = item->id;
         if (!save_task(*ctx, exit_code, task)) return;
         try {
             append_event(ctx->paths, "human", "step.reject", step_entity(task, *item),
-                         "pending_review", item->status, reject_args->reason);
+                         core::status::kPendingReview, item->status, reject_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -827,7 +832,7 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Step " + item->id + " is locked: " + item->lock_reason);
             return;
         }
-        if (item->status != "todo" && item->status != "skipped") {
+        if (item->status != core::status::kTodo && item->status != core::status::kSkipped) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Only todo/skipped steps can be deleted, step is " + item->status);
             return;
@@ -882,7 +887,7 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                      "Step " + item.id + " is locked: " + item.lock_reason);
                 return;
             }
-            if (item.status != "todo") {
+            if (item.status != core::status::kTodo) {
                 fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                      "Only todo steps can be moved, step is " + item.status);
                 return;

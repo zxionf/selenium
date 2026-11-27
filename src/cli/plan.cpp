@@ -6,6 +6,7 @@
 #include "core/fs.hpp"
 #include "core/id.hpp"
 #include "core/state.hpp"
+#include "core/status.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
 
@@ -160,7 +161,7 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         core::model::Plan result;
         result.id = new_args->id;
         result.goal = new_args->goal;
-        result.status = "draft";
+        result.status = core::status::kDraft;
         result.created_at = core::model::now_utc();
 
         int index = 0;
@@ -280,11 +281,12 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                  "Plan must declare at least one line before submit");
             return;
         }
-        if (!transition_plan(*ctx, exit_code, item, "pending_approval")) return;
-        item.status = "pending_approval";
+        if (!transition_plan(*ctx, exit_code, item, core::status::kPendingApproval)) return;
+        item.status = core::status::kPendingApproval;
         try {
             core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, "agent", "plan.submit", plan_entity(item), "draft",
+            append_event(ctx->paths, "agent", "plan.submit", plan_entity(item),
+                         core::status::kDraft,
                          item.status, submit_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -305,14 +307,14 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Plan item;
         if (!load_plan(*ctx, exit_code, approve_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, "active")) return;
-        item.status = "active";
+        if (!transition_plan(*ctx, exit_code, item, core::status::kActive)) return;
+        item.status = core::status::kActive;
         item.approved_by = approve_args->by;
         item.approved_at = core::model::now_utc();
         try {
             core::store::save_plan(ctx->paths, item);
             append_event(ctx->paths, approve_args->by, "plan.approve", plan_entity(item),
-                         "pending_approval", item.status, approve_args->reason);
+                         core::status::kPendingApproval, item.status, approve_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -331,12 +333,12 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Plan item;
         if (!load_plan(*ctx, exit_code, reject_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, "draft")) return;
-        item.status = "draft";
+        if (!transition_plan(*ctx, exit_code, item, core::status::kDraft)) return;
+        item.status = core::status::kDraft;
         try {
             core::store::save_plan(ctx->paths, item);
             append_event(ctx->paths, "human", "plan.reject", plan_entity(item),
-                         "pending_approval", item.status, reject_args->reason);
+                         core::status::kPendingApproval, item.status, reject_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -355,7 +357,7 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Plan item;
         if (!load_plan(*ctx, exit_code, done_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, "done")) return;
+        if (!transition_plan(*ctx, exit_code, item, core::status::kDone)) return;
 
         try {
             for (const auto& ref : item.lines) {
@@ -367,7 +369,7 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 }
                 const auto line =
                     core::model::line_from_json(nlohmann::json::parse(core::fsys::read_file(path)));
-                if (line.status != "done" && line.status != "abandoned") {
+                if (line.status != core::status::kDone && line.status != core::status::kAbandoned) {
                     fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                          "Line " + ref.id + " is still " + line.status);
                     return;
@@ -385,10 +387,11 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             return;
         }
 
-        item.status = "done";
+        item.status = core::status::kDone;
         try {
             core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, "human", "plan.done", plan_entity(item), "active",
+            append_event(ctx->paths, "human", "plan.done", plan_entity(item),
+                         core::status::kActive,
                          item.status, done_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -433,12 +436,13 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Plan item;
         if (!load_plan(*ctx, exit_code, abort_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, "aborted")) return;
-        item.status = "aborted";
+        const auto from_status = item.status;
+        if (!transition_plan(*ctx, exit_code, item, core::status::kAborted)) return;
+        item.status = core::status::kAborted;
         try {
             core::store::save_plan(ctx->paths, item);
-            append_event(ctx->paths, "human", "plan.abort", plan_entity(item), item.status,
-                         "aborted", abort_args->reason);
+            append_event(ctx->paths, "human", "plan.abort", plan_entity(item), from_status,
+                         item.status, abort_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -456,8 +460,8 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Plan item;
         if (!load_plan(*ctx, exit_code, archive_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, "archived")) return;
-        item.status = "archived";
+        if (!transition_plan(*ctx, exit_code, item, core::status::kArchived)) return;
+        item.status = core::status::kArchived;
         try {
             core::store::save_plan(ctx->paths, item);
             const auto files = collect_plan_files(ctx->paths, item.id);
@@ -475,7 +479,8 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 manifest["files"].push_back({{"path", relative.generic_string()}});
             }
             core::fsys::write_atomic(target / "_manifest.json", manifest.dump(2) + "\n");
-            append_event(ctx->paths, "human", "plan.archive", plan_entity(item), "done",
+            append_event(ctx->paths, "human", "plan.archive", plan_entity(item),
+                         core::status::kDone,
                          item.status, archive_args->reason);
             succeed(*ctx, "Archived plan " + item.id + " to " + target.string(),
                     {{"plan", item.id},
@@ -527,14 +532,14 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             if (core::fsys::exists(plan_file)) {
                 auto plan = core::model::plan_from_json(
                     nlohmann::json::parse(core::fsys::read_file(plan_file)));
-                plan.status = "active";
+                plan.status = core::status::kActive;
                 core::store::save_plan(ctx->paths, plan);
                 append_event(ctx->paths, "human", "plan.restore", plan_entity(plan),
-                             "archived", plan.status, restore_args->reason);
+                             core::status::kArchived, plan.status, restore_args->reason);
             }
             succeed(*ctx, "Restored plan " + restore_args->id,
                     {{"plan", restore_args->id},
-                     {"status", "active"},
+                     {"status", core::status::kActive},
                      {"files", restored}},
                     {"sele plan status " + restore_args->id});
         } catch (const std::exception& error) {

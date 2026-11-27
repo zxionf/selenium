@@ -4,6 +4,7 @@
 #include "cli/refs.hpp"
 #include "core/config.hpp"
 #include "core/entity.hpp"
+#include "core/status.hpp"
 #include "core/event.hpp"
 #include "core/fs.hpp"
 #include "core/git.hpp"
@@ -130,7 +131,7 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                        task)) {
             return;
         }
-        if (task.status != "in_progress") {
+        if (task.status != core::status::kInProgress) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Task " + task.id + " is " + task.status + ", expected in_progress");
             return;
@@ -140,7 +141,7 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + commit_args->step);
             return;
         }
-        if (step->status != "in_progress") {
+        if (step->status != core::status::kInProgress) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Step " + step->id + " is " + step->status + ", expected in_progress");
             return;

@@ -7,6 +7,7 @@
 #include "core/git.hpp"
 #include "core/id.hpp"
 #include "core/state.hpp"
+#include "core/status.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
 #include "util/text.hpp"
@@ -204,7 +205,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         for (const auto& line : selected) {
             std::vector<core::model::Task> visible;
             for (const auto& candidate : line.tasks) {
-                if (candidate.status == "archived") continue;
+                if (candidate.status == core::status::kArchived) continue;
                 visible.push_back(candidate);
             }
             const auto ordered = topo_sort(visible);
@@ -217,7 +218,10 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                     util::text::visible_width(display) < 7 ? 7 - util::text::visible_width(display) : 1;
                 int done = 0;
                 for (const auto& step : candidate.steps) {
-                    if (step.status == "done" || step.status == "skipped") ++done;
+                    if (step.status == core::status::kDone ||
+                        step.status == core::status::kSkipped) {
+                        ++done;
+                    }
                 }
                 const std::string progress =
                     std::to_string(done) + "/" + std::to_string(candidate.steps.size());
@@ -226,7 +230,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 if (!candidate.steps.empty()) {
                     text << util::color::progress(progress) << "  ";
                 }
-                if (candidate.status == "pending_review") text << "[review]  ";
+                if (candidate.status == core::status::kPendingReview) text << "[review]  ";
                 text << candidate.title << "\n";
                 items.push_back({{"id", candidate.id},
                                  {"uid", candidate.uid},
@@ -264,7 +268,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Line line;
         if (!find_line_by_id(*ctx, exit_code, add_args->plan, add_args->line, line)) return;
-        if (line.status != "active") {
+        if (line.status != core::status::kActive) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Line " + line.id + " is " + line.status + ", expected active");
             return;
@@ -276,7 +280,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         result.line = line.id;
         result.title = add_args->title;
         result.goal = add_args->title;
-        result.status = "todo";
+        result.status = core::status::kTodo;
         result.review_policy = add_args->review_policy;
         result.created_at = core::model::now_utc();
         result.modules = add_args->modules.empty() ? line.modules : add_args->modules;
@@ -334,7 +338,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Line line;
         if (!find_line_by_id(*ctx, exit_code, insert_args->plan, insert_args->line, line)) return;
-        if (line.status != "active") {
+        if (line.status != core::status::kActive) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Line " + line.id + " is " + line.status + ", expected active");
             return;
@@ -372,7 +376,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         inserted.line = line.id;
         inserted.title = insert_args->title;
         inserted.goal = insert_args->title;
-        inserted.status = "todo";
+        inserted.status = core::status::kTodo;
         inserted.created_at = core::model::now_utc();
         inserted.modules = line.modules;
         int index = 0;
@@ -412,9 +416,9 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             }
             if (insert_args->pause_current) {
                 for (auto& candidate : core::store::load_tasks(ctx->paths)) {
-                    if (candidate.status != "in_progress") continue;
-                    if (!core::state::task_transition(candidate.status, "paused")) continue;
-                    candidate.status = "paused";
+                    if (candidate.status != core::status::kInProgress) continue;
+                    if (!core::state::task_transition(candidate.status, core::status::kPaused)) continue;
+                    candidate.status = core::status::kPaused;
                     candidate.pause_context = {{"at", core::model::now_utc()},
                                                {"reason", "inserted " + inserted.id},
                                                {"current_step", candidate.current_step.empty()
@@ -423,7 +427,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                                {"resume_hint", ""}};
                     core::store::save_task(ctx->paths, candidate);
                     append_event(ctx->paths, "agent", "task.pause", task_entity(candidate),
-                                 "in_progress", "paused", "pause on insert");
+                                 core::status::kInProgress, core::status::kPaused,
+                                 "pause on insert");
                 }
             }
             append_event(ctx->paths, "agent", "task.insert", task_entity(inserted), nullptr,
@@ -482,7 +487,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                               start_args->line, item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "in_progress")) return;
+        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
 
         try {
             for (const auto& dep : item.depends) {
@@ -499,8 +504,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                          candidate.line == dep_line;
                     if (by_uid || by_name) matches.push_back(candidate);
                 }
-                if (matches.empty() || (matches.front().status != "done" &&
-                                        matches.front().status != "archived")) {
+                if (matches.empty() || (matches.front().status != core::status::kDone &&
+                                        matches.front().status != core::status::kArchived)) {
                     fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                          "Dependency " + dep_id + " is not done");
                     return;
@@ -508,9 +513,10 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             }
 
             for (auto& candidate : core::store::load_tasks(ctx->paths)) {
-                if (candidate.uid == item.uid || candidate.status != "in_progress") continue;
-                if (!core::state::task_transition(candidate.status, "paused")) continue;
-                candidate.status = "paused";
+                if (candidate.uid == item.uid || candidate.status != core::status::kInProgress)
+                    continue;
+                if (!core::state::task_transition(candidate.status, core::status::kPaused)) continue;
+                candidate.status = core::status::kPaused;
                 candidate.pause_context = {{"at", core::model::now_utc()},
                                            {"reason", "switched to " + item.id},
                                            {"current_step", candidate.current_step.empty()
@@ -520,11 +526,12 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                            {"git_snapshot", git_snapshot(ctx->paths)}};
                 core::store::save_task(ctx->paths, candidate);
                 append_event(ctx->paths, "agent", "task.pause", task_entity(candidate),
-                             "in_progress", "paused", "auto pause on switch");
+                             core::status::kInProgress, core::status::kPaused,
+                             "auto pause on switch");
             }
             for (auto& candidate : core::store::load_tasks(ctx->paths)) {
                 if (candidate.uid == item.uid) continue;
-                if (candidate.status != "paused") continue;
+                if (candidate.status != core::status::kPaused) continue;
                 ++candidate.skipped_count;
                 core::store::save_task(ctx->paths, candidate);
                 append_event(ctx->paths, "agent", "task.skip", task_entity(candidate), nullptr,
@@ -535,10 +542,11 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             return;
         }
 
-        item.status = "in_progress";
+        item.status = core::status::kInProgress;
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.start", task_entity(item), "todo",
+            append_event(ctx->paths, "agent", "task.start", task_entity(item),
+                         core::status::kTodo,
                          item.status, start_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -566,8 +574,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                               pause_args->line, item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "paused")) return;
-        item.status = "paused";
+        if (!transition_task(*ctx, exit_code, item, core::status::kPaused)) return;
+        item.status = core::status::kPaused;
         item.pause_context = {{"at", core::model::now_utc()},
                               {"reason", pause_args->reason},
                               {"current_step", item.current_step.empty()
@@ -577,7 +585,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                               {"git_snapshot", git_snapshot(ctx->paths)}};
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.pause", task_entity(item), "in_progress",
+            append_event(ctx->paths, "agent", "task.pause", task_entity(item),
+                         core::status::kInProgress,
                          item.status, pause_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -628,11 +637,12 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                        item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "in_progress")) return;
-        item.status = "in_progress";
+        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
+        item.status = core::status::kInProgress;
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.resume", task_entity(item), "paused",
+            append_event(ctx->paths, "agent", "task.resume", task_entity(item),
+                         core::status::kPaused,
                          item.status, resume_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -658,20 +668,21 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                               item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "done")) return;
+        if (!transition_task(*ctx, exit_code, item, core::status::kDone)) return;
         for (const auto& step : item.steps) {
-            if (step.status != "done" && step.status != "skipped") {
+            if (step.status != core::status::kDone && step.status != core::status::kSkipped) {
                 fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                      "Step " + step.id + " is " + step.status);
                 return;
             }
         }
         const bool ready = acceptance_ok(item);
-        item.status = ready ? "done" : "pending_review";
+        item.status = ready ? core::status::kDone : core::status::kPendingReview;
         if (ready) item.finished_at = core::model::now_utc();
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.done", task_entity(item), "in_progress",
+            append_event(ctx->paths, "agent", "task.done", task_entity(item),
+                         core::status::kInProgress,
                          item.status, ready ? "task done" : "waiting for human review");
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -699,13 +710,13 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                        item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "done")) return;
-        item.status = "done";
+        if (!transition_task(*ctx, exit_code, item, core::status::kDone)) return;
+        item.status = core::status::kDone;
         item.finished_at = core::model::now_utc();
         try {
             core::store::save_task(ctx->paths, item);
             append_event(ctx->paths, "human", "task.approve", task_entity(item),
-                         "pending_review", item.status, approve_args->reason);
+                         core::status::kPendingReview, item.status, approve_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -727,11 +738,12 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         if (!find_task(*ctx, exit_code, fail_args->id, fail_args->plan, fail_args->line, item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "failed")) return;
-        item.status = "failed";
+        if (!transition_task(*ctx, exit_code, item, core::status::kFailed)) return;
+        item.status = core::status::kFailed;
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.fail", task_entity(item), "in_progress",
+            append_event(ctx->paths, "agent", "task.fail", task_entity(item),
+                         core::status::kInProgress,
                          item.status, fail_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -753,11 +765,12 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         if (!find_task(*ctx, exit_code, retry_args->id, retry_args->plan, retry_args->line, item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "in_progress")) return;
-        item.status = "in_progress";
+        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
+        item.status = core::status::kInProgress;
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.retry", task_entity(item), "failed",
+            append_event(ctx->paths, "agent", "task.retry", task_entity(item),
+                         core::status::kFailed,
                          item.status, "retry task");
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -780,11 +793,12 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         if (!find_task(*ctx, exit_code, block_args->id, block_args->plan, block_args->line, item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "blocked")) return;
-        item.status = "blocked";
+        if (!transition_task(*ctx, exit_code, item, core::status::kBlocked)) return;
+        item.status = core::status::kBlocked;
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.block", task_entity(item), "in_progress",
+            append_event(ctx->paths, "agent", "task.block", task_entity(item),
+                         core::status::kInProgress,
                          item.status, block_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -809,11 +823,12 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                        item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "in_progress")) return;
-        item.status = "in_progress";
+        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
+        item.status = core::status::kInProgress;
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.unblock", task_entity(item), "blocked",
+            append_event(ctx->paths, "human", "task.unblock", task_entity(item),
+                         core::status::kBlocked,
                          item.status, unblock_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -903,12 +918,12 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                        item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "in_progress")) return;
-        item.status = "in_progress";
+        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
+        item.status = core::status::kInProgress;
         try {
             core::store::save_task(ctx->paths, item);
             append_event(ctx->paths, "human", "task.reject", task_entity(item),
-                         "pending_review", item.status, reject_args->reason);
+                         core::status::kPendingReview, item.status, reject_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
@@ -982,7 +997,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& item : core::store::load_tasks(ctx->paths)) {
                 if (!list_args->plan.empty() && item.plan != list_args->plan) continue;
                 if (!list_args->line.empty() && item.line != list_args->line) continue;
-                if (!list_args->all && item.status == "archived") continue;
+                if (!list_args->all && item.status == core::status::kArchived) continue;
                 if (!list_args->status.empty() && item.status != list_args->status) continue;
                 items.push_back({{"id", item.id},
                                  {"uid", item.uid},
@@ -1028,7 +1043,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const std::string target_plan = move_args->plan.empty() ? item.plan : move_args->plan;
         core::model::Line target;
         if (!find_line_by_id(*ctx, exit_code, target_plan, move_args->to_line, target)) return;
-        if (target.status != "active") {
+        if (target.status != core::status::kActive) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Target line " + target.id + " is " + target.status + ", expected active");
             return;
@@ -1085,12 +1100,13 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                        item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "archived")) return;
-        item.status = "archived";
+        if (!transition_task(*ctx, exit_code, item, core::status::kArchived)) return;
+        item.status = core::status::kArchived;
         item.archived_at = core::model::now_utc();
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.archive", task_entity(item), "done",
+            append_event(ctx->paths, "human", "task.archive", task_entity(item),
+                         core::status::kDone,
                          item.status, archive_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
@@ -1114,13 +1130,14 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                        item)) {
             return;
         }
-        if (!transition_task(*ctx, exit_code, item, "todo")) return;
-        item.status = "todo";
+        if (!transition_task(*ctx, exit_code, item, core::status::kTodo)) return;
+        item.status = core::status::kTodo;
         item.archived_at.clear();
         item.archived_git_head.clear();
         try {
             core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.revive", task_entity(item), "archived",
+            append_event(ctx->paths, "human", "task.revive", task_entity(item),
+                         core::status::kArchived,
                          item.status, revive_args->reason);
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());

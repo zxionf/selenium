@@ -411,69 +411,61 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     abort_cmd->add_option("--reason", abort_args->reason, "Abort reason");
 
     auto archive_args = std::make_shared<ArchiveArgs>();
-    auto* archive_cmd = plan->add_subcommand("archive", "Move a done plan to archived");
-    add_global_opts(archive_cmd, global);
-    archive_cmd->add_option("id", archive_args->id, "Plan id")->required();
-    archive_cmd->add_option("--reason", archive_args->reason, "Decision reason");
-    archive_cmd->callback([&global, &exit_code, archive_args]() {
-        const auto ctx = make_context(global);
-        core::model::Plan item;
-        if (!load_plan(*ctx, exit_code, archive_args->id, item)) return;
-        if (!transition_plan(*ctx, exit_code, item, core::status::kArchived)) return;
-        item.status = core::status::kArchived;
-        try {
-            core::store::save_plan(ctx->paths, item);
-            const auto files = collect_plan_files(ctx->paths, item.id);
-            const auto target = ctx->paths.archive / (item.id + "-" + archive_stamp());
+    auto* archive_cmd = cli::add_command(
+        *plan, global, exit_code, "archive", "Move a done plan to archived",
+        [archive_args](Context& ctx) {
+            int code = 0;
+            core::model::Plan item;
+            if (!load_plan(ctx, code, archive_args->id, item)) return code;
+            if (!transition_plan(ctx, code, item, core::status::kArchived)) return code;
+            item.status = core::status::kArchived;
+            core::store::save_plan(ctx.paths, item);
+            const auto files = collect_plan_files(ctx.paths, item.id);
+            const auto target = ctx.paths.archive / (item.id + "-" + archive_stamp());
             core::fsys::ensure_dir(target);
             nlohmann::json manifest = {{"plan", item.id},
                                        {"ts", archive_stamp()},
                                        {"files", nlohmann::json::array()}};
             for (const auto& file : files) {
                 if (!core::fsys::exists(file)) continue;
-                const auto relative = std::filesystem::relative(file, ctx->paths.sele);
+                const auto relative = std::filesystem::relative(file, ctx.paths.sele);
                 const auto destination = target / relative;
                 core::fsys::ensure_dir(destination.parent_path());
                 std::filesystem::rename(file, destination);
                 manifest["files"].push_back({{"path", relative.generic_string()}});
             }
             core::fsys::write_atomic(target / "_manifest.json", manifest.dump(2) + "\n");
-            append_event(ctx->paths, "human", "plan.archive", plan_entity(item),
-                         core::status::kDone,
-                         item.status, archive_args->reason);
-            succeed(*ctx, "Archived plan " + item.id + " to " + target.string(),
+            append_event(ctx.paths, "human", "plan.archive", plan_entity(item),
+                         core::status::kDone, item.status, archive_args->reason);
+            succeed(ctx, "Archived plan " + item.id + " to " + target.string(),
                     {{"plan", item.id},
                      {"status", item.status},
                      {"archive", target.string()},
                      {"files", manifest["files"].size()}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            return 0;
+        });
+    archive_cmd->add_option("id", archive_args->id, "Plan id")->required();
+    archive_cmd->add_option("--reason", archive_args->reason, "Decision reason");
 
     auto restore_args = std::make_shared<RestoreArgs>();
-    auto* restore_cmd = plan->add_subcommand("restore", "Restore an archived plan to active");
-    add_global_opts(restore_cmd, global);
-    restore_cmd->add_option("id", restore_args->id, "Plan id")->required();
-    restore_cmd->add_option("--from", restore_args->from, "Archive timestamp");
-    restore_cmd->add_option("--reason", restore_args->reason, "Decision reason");
-    restore_cmd->callback([&global, &exit_code, restore_args]() {
-        const auto ctx = make_context(global);
-        std::filesystem::path source = restore_args->from.empty()
-                                           ? latest_archive(ctx->paths, restore_args->id)
-                                           : ctx->paths.archive /
-                                                 (restore_args->id + "-" + restore_args->from);
-        if (source.empty() || !core::fsys::exists(source)) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Archive not found for plan: " + restore_args->id);
-            return;
-        }
-        try {
+    auto* restore_cmd = cli::add_command(
+        *plan, global, exit_code, "restore", "Restore an archived plan to active",
+        [restore_args](Context& ctx) {
+            int code = 0;
+            std::filesystem::path source = restore_args->from.empty()
+                                               ? latest_archive(ctx.paths, restore_args->id)
+                                               : ctx.paths.archive /
+                                                     (restore_args->id + "-" + restore_args->from);
+            if (source.empty() || !core::fsys::exists(source)) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Archive not found for plan: " + restore_args->id);
+                return code;
+            }
             const auto manifest_path = source / "_manifest.json";
             if (!core::fsys::exists(manifest_path)) {
-                fail(*ctx, exit_code, exit_codes::ENV_ERROR,
+                fail(ctx, code, exit_codes::ENV_ERROR,
                      "Missing manifest in " + source.string());
-                return;
+                return code;
             }
             const auto manifest = nlohmann::json::parse(core::fsys::read_file(manifest_path));
             std::size_t restored = 0;
@@ -481,30 +473,31 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 const auto relative = entry.value("path", "");
                 if (relative.empty()) continue;
                 const auto from = source / relative;
-                const auto to = ctx->paths.sele / relative;
+                const auto to = ctx.paths.sele / relative;
                 if (!core::fsys::exists(from)) continue;
                 core::fsys::ensure_dir(to.parent_path());
                 std::filesystem::rename(from, to);
                 ++restored;
             }
-            const auto plan_file = core::store::plan_path(ctx->paths, restore_args->id);
+            const auto plan_file = core::store::plan_path(ctx.paths, restore_args->id);
             if (core::fsys::exists(plan_file)) {
                 auto plan = core::model::plan_from_json(
                     nlohmann::json::parse(core::fsys::read_file(plan_file)));
                 plan.status = core::status::kActive;
-                core::store::save_plan(ctx->paths, plan);
-                append_event(ctx->paths, "human", "plan.restore", plan_entity(plan),
+                core::store::save_plan(ctx.paths, plan);
+                append_event(ctx.paths, "human", "plan.restore", plan_entity(plan),
                              core::status::kArchived, plan.status, restore_args->reason);
             }
-            succeed(*ctx, "Restored plan " + restore_args->id,
+            succeed(ctx, "Restored plan " + restore_args->id,
                     {{"plan", restore_args->id},
                      {"status", core::status::kActive},
                      {"files", restored}},
                     {"sele plan status " + restore_args->id});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            return 0;
+        });
+    restore_cmd->add_option("id", restore_args->id, "Plan id")->required();
+    restore_cmd->add_option("--from", restore_args->from, "Archive timestamp");
+    restore_cmd->add_option("--reason", restore_args->reason, "Decision reason");
 
     auto verify_args = std::make_shared<VerifyArgs>();
     auto* verify_cmd = cli::add_command(

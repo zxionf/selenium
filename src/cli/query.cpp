@@ -309,16 +309,12 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     status_cmd->add_flag("--with-git", status_args->with_git, "Include git HEAD/branch/dirty");
 
     auto tree_args = std::make_shared<TreeArgs>();
-    auto* tree_cmd = app.add_subcommand("tree", "Show the plan/line/task/step tree");
-    add_global_opts(tree_cmd, global);
-    tree_cmd->add_option("--plan", tree_args->plan, "Plan id");
-    tree_cmd->add_flag("--all", tree_args->all, "Include archived tasks");
-    tree_cmd->callback([&global, &exit_code, tree_args]() {
-        const auto ctx = make_context(global);
-        try {
-            const auto plans = core::store::load_plans(ctx->paths);
-            const auto lines = core::store::load_lines(ctx->paths);
-            const auto tasks = core::store::load_tasks(ctx->paths);
+    auto* tree_cmd = cli::add_command(
+        app, global, exit_code, "tree", "Show the plan/line/task/step tree",
+        [tree_args](Context& ctx) {
+            const auto plans = core::store::load_plans(ctx.paths);
+            const auto lines = core::store::load_lines(ctx.paths);
+            const auto tasks = core::store::load_tasks(ctx.paths);
 
             nlohmann::json plan_items = nlohmann::json::array();
             std::ostringstream text;
@@ -326,14 +322,18 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 if (!tree_args->plan.empty() && plan.id != tree_args->plan) continue;
                 text << util::color::id(plan.id) << " [" << util::color::status(plan.status)
                      << "] " << plan.goal << "\n";
-                nlohmann::json plan_item = {{"id", plan.id}, {"status", plan.status},
-                                            {"goal", plan.goal}, {"lines", nlohmann::json::array()}};
+                nlohmann::json plan_item = {{"id", plan.id},
+                                            {"status", plan.status},
+                                            {"goal", plan.goal},
+                                            {"lines", nlohmann::json::array()}};
                 for (const auto& line : lines) {
                     if (line.plan != plan.id) continue;
                     text << "  " << util::color::id(line.id) << " ["
                          << util::color::status(line.status) << "] " << line.goal << "\n";
-                    nlohmann::json line_item = {{"id", line.id}, {"status", line.status},
-                                                {"goal", line.goal}, {"tasks", nlohmann::json::array()}};
+                    nlohmann::json line_item = {{"id", line.id},
+                                                {"status", line.status},
+                                                {"goal", line.goal},
+                                                {"tasks", nlohmann::json::array()}};
                     for (const auto& task : tasks) {
                         if (task.plan != plan.id || task.line != line.id) continue;
                         if (!tree_args->all && task.status == core::status::kArchived) continue;
@@ -347,8 +347,9 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                             text << "      " << util::color::id(step.id) << " ["
                                  << util::color::status(step.status) << "] " << step.title
                                  << "\n";
-                            task_item["steps"].push_back(
-                                {{"id", step.id}, {"status", step.status}, {"title", step.title}});
+                            task_item["steps"].push_back({{"id", step.id},
+                                                          {"status", step.status},
+                                                          {"title", step.title}});
                         }
                         line_item["tasks"].push_back(task_item);
                     }
@@ -356,28 +357,19 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 }
                 plan_items.push_back(plan_item);
             }
-            ctx->out.print_both(text.str(), {{"command", "tree"}, {"plans", plan_items}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            ctx.out.print_both(text.str(), {{"command", "tree"}, {"plans", plan_items}});
+            return 0;
+        });
+    tree_cmd->add_option("--plan", tree_args->plan, "Plan id");
+    tree_cmd->add_flag("--all", tree_args->all, "Include archived tasks");
 
     auto log_args = std::make_shared<LogArgs>();
-    auto* log_cmd = app.add_subcommand("log", "Show the event log");
-    add_global_opts(log_cmd, global);
-    log_cmd->add_option("--plan", log_args->plan, "Filter by plan");
-    log_cmd->add_option("--line", log_args->line, "Filter by line");
-    log_cmd->add_option("--task", log_args->task, "Filter by task id");
-    log_cmd->add_flag("--decisions", log_args->decisions, "Only decision events");
-    log_cmd->add_flag("--replay", log_args->replay, "Print the full timeline");
-    log_cmd->add_option("--since", log_args->since, "Only events at or after this timestamp");
-    log_cmd->add_option("--step", log_args->step, "Filter by step id");
-    log_cmd->add_option("--limit", log_args->limit, "Maximum events")->default_val(20);
-    log_cmd->callback([&global, &exit_code, log_args, log_cmd]() {
-        if (log_cmd->got_subcommand("compact")) return;
-        const auto ctx = make_context(global);
-        try {
-            auto events = core::event::load(ctx->paths);
+    auto log_cmd_ptr = std::make_shared<CLI::App*>(nullptr);
+    auto* log_cmd = cli::add_command(
+        app, global, exit_code, "log", "Show the event log",
+        [log_args, log_cmd_ptr](Context& ctx) {
+            if (*log_cmd_ptr != nullptr && (*log_cmd_ptr)->got_subcommand("compact")) return 0;
+            auto events = core::event::load(ctx.paths);
             std::vector<core::model::Event> filtered;
             for (const auto& event : events) {
                 if (log_args->decisions && event.op != "decision") continue;
@@ -401,7 +393,8 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                     ? filtered.size()
                     : (log_args->limit < 0 ? 0 : static_cast<std::size_t>(log_args->limit));
             if (filtered.size() > limit) {
-                filtered.erase(filtered.begin(), filtered.end() - static_cast<std::ptrdiff_t>(limit));
+                filtered.erase(filtered.begin(),
+                               filtered.end() - static_cast<std::ptrdiff_t>(limit));
             }
             nlohmann::json items = nlohmann::json::array();
             std::ostringstream text;
@@ -427,11 +420,18 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                          << "\n";
                 }
             }
-            ctx->out.print_both(text.str(), {{"command", "log"}, {"items", items}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            ctx.out.print_both(text.str(), {{"command", "log"}, {"items", items}});
+            return 0;
+        });
+    *log_cmd_ptr = log_cmd;
+    log_cmd->add_option("--plan", log_args->plan, "Filter by plan");
+    log_cmd->add_option("--line", log_args->line, "Filter by line");
+    log_cmd->add_option("--task", log_args->task, "Filter by task id");
+    log_cmd->add_flag("--decisions", log_args->decisions, "Only decision events");
+    log_cmd->add_flag("--replay", log_args->replay, "Print the full timeline");
+    log_cmd->add_option("--since", log_args->since, "Only events at or after this timestamp");
+    log_cmd->add_option("--step", log_args->step, "Filter by step id");
+    log_cmd->add_option("--limit", log_args->limit, "Maximum events")->default_val(20);
 
     cli::add_command(
         *log_cmd, global, exit_code, "compact", "Move the event log to archive/",

@@ -2,6 +2,7 @@
 
 #include "cli/refs.hpp"
 #include "cli/spec.hpp"
+#include "util/view.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/id.hpp"
@@ -381,28 +382,30 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* list_cmd = cli::add_command(
         *line, global, exit_code, "list", "List lines",
         [list_args](Context& ctx) {
-            nlohmann::json items = nlohmann::json::array();
+            std::vector<util::view::Row> rows;
             for (const auto& item : core::store::load_lines(ctx.paths)) {
                 if (!list_args->plan.empty() && item.plan != list_args->plan) continue;
                 if (!list_args->status.empty() && item.status != list_args->status) continue;
-                items.push_back({{"plan", item.plan},
-                                 {"id", item.id},
-                                 {"status", item.status},
-                                 {"goal", item.goal}});
+                util::view::Row row;
+                row.status = item.status;
+                row.key = item.plan + "." + item.id;
+                row.title = item.goal;
+                row.data = {{"plan", item.plan},
+                            {"id", item.id},
+                            {"status", item.status},
+                            {"goal", item.goal}};
+                rows.push_back(std::move(row));
             }
             std::ostringstream text;
-            text << "Lines: " << items.size();
-            if (items.empty()) {
+            text << "Lines: " << rows.size();
+            if (rows.empty()) {
                 text << "\n  No lines yet. Create one: sele line new <id> --plan <plan> "
                         "--goal <g> --acceptance <a> --modules <m>";
             }
-            for (const auto& item : items) {
-                text << "\n  " << util::color::status(item["status"].get<std::string>())
-                     << "  " << item["plan"].get<std::string>() << "."
-                     << item["id"].get<std::string>() << "  "
-                     << item["goal"].get<std::string>();
-            }
-            ctx.out.print_both(text.str(), {{"command", "line.list"}, {"items", items}});
+            for (const auto& row : rows) text << "\n" << util::view::text(row);
+            ctx.out.print_both(text.str(),
+                               {{"command", "line.list"},
+                                {"items", util::view::to_json(rows)}});
             return 0;
         });
     list_cmd->add_option("--plan", list_args->plan, "Filter by plan");

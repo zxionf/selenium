@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(sele VERSION 0.22.37 LANGUAGES CXX)
+project(sele VERSION 0.22.38 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
@@ -63,6 +63,7 @@ add_library(sele_core STATIC
     src/util/output.cpp
     src/util/color.cpp
     src/util/text.cpp
+    src/util/view.cpp
 )
 
 target_include_directories(sele_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)

@@ -2,6 +2,7 @@
 
 #include "cli/refs.hpp"
 #include "cli/spec.hpp"
+#include "util/view.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/git.hpp"
@@ -916,37 +917,38 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     auto* list_cmd = cli::add_command(
         *task, global, exit_code, "list", "List tasks",
         [list_args](Context& ctx) {
-            nlohmann::json items = nlohmann::json::array();
+            std::vector<util::view::Row> rows;
             for (const auto& item : core::store::load_tasks(ctx.paths)) {
                 if (!list_args->plan.empty() && item.plan != list_args->plan) continue;
                 if (!list_args->line.empty() && item.line != list_args->line) continue;
                 if (!list_args->all && item.status == core::status::kArchived) continue;
                 if (!list_args->status.empty() && item.status != list_args->status) continue;
-                items.push_back({{"id", item.id},
-                                 {"uid", item.uid},
-                                 {"plan", item.plan},
-                                 {"line", item.line},
-                                 {"title", item.title},
-                                 {"status", item.status},
-                                 {"skipped_count", item.skipped_count},
-                                 {"steps", item.steps.size()}});
+                util::view::Row row;
+                row.status = item.status;
+                row.key = item.plan + "." + item.line + "." + item.id;
+                row.title = item.title;
+                if (item.skipped_count > 0) {
+                    row.meta = "(skipped " + std::to_string(item.skipped_count) + ")";
+                }
+                row.data = {{"id", item.id},
+                            {"uid", item.uid},
+                            {"plan", item.plan},
+                            {"line", item.line},
+                            {"title", item.title},
+                            {"status", item.status},
+                            {"skipped_count", item.skipped_count},
+                            {"steps", item.steps.size()}};
+                rows.push_back(std::move(row));
             }
             std::ostringstream text;
-            text << "Tasks: " << items.size();
-            if (items.empty()) {
+            text << "Tasks: " << rows.size();
+            if (rows.empty()) {
                 text << "\n  No tasks match. Add one: sele task add \"<title>\" --line <line>";
             }
-            for (const auto& item : items) {
-                text << "\n  " << util::color::status(item["status"].get<std::string>())
-                     << "  " << item["plan"].get<std::string>() << "."
-                     << item["line"].get<std::string>() << "."
-                     << item["id"].get<std::string>() << "  "
-                     << item["title"].get<std::string>();
-                if (item["skipped_count"].get<int>() > 0) {
-                    text << "  (skipped " << item["skipped_count"].get<int>() << ")";
-                }
-            }
-            ctx.out.print_both(text.str(), {{"command", "task.list"}, {"items", items}});
+            for (const auto& row : rows) text << "\n" << util::view::text(row);
+            ctx.out.print_both(text.str(),
+                               {{"command", "task.list"},
+                                {"items", util::view::to_json(rows)}});
             return 0;
         });
     list_cmd->add_option("--plan", list_args->plan, "Filter by plan");

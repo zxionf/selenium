@@ -3,8 +3,8 @@
 > 依据：`docs/review/sele-v1-261127-143014-63926e68.md`（基线 `main@63926e68`，0.21.4）
 > 性质：计划文档。**不写入 `.sele/`**；如需按此执行，由人创建 plan/line/task。
 > 勾选表示已完成，并在行尾补 `→ commit`。优先级 P0（正确性）> P1（结构）> P2（体验/工程）。
-> 当前进度（0.22.37）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M2-3/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M2-4 已迁移 77 个命令；M2-6 完成；e2e 83/83（本地 jq）；M4-5 完成；M5-1/M5-2/M5-3/M5-4 部分完成；M5-5 完成。
-> 版本序列：0.22.0…0.22.24 见上；0.22.25 = 1ac19cd；0.22.26 = 55aecba；0.22.27 = a2a4efa；0.22.28 = b32fb2d；0.22.29 = d1022ff；0.22.30 = 389823e；0.22.31 = fbc90be；0.22.32 = a82e972；0.22.33 = e9a0c9d；0.22.37 = 本次提交。
+> 当前进度（0.22.38）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M2-3/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M2-4 已迁移 77 个命令；M2-6 完成；e2e 83/83（本地 jq）；M4-5 完成；M5-1/M5-2/M5-3/M5-4 部分完成；M5-5 完成。
+> 版本序列：0.22.0…0.22.24 见上；0.22.25 = 1ac19cd；0.22.26 = 55aecba；0.22.27 = a2a4efa；0.22.28 = b32fb2d；0.22.29 = d1022ff；0.22.30 = 389823e；0.22.31 = fbc90be；0.22.32 = a82e972；0.22.33 = e9a0c9d；0.22.38 = 本次提交。
 
 ## 0. 目标
 
@@ -112,7 +112,7 @@
 - [ ] **M2-4 CommandSpec + Result 重构**（P1，L）→ 已迁移 77 个命令；task/step/plan/line 组完成；待迁移 query 与 git 写命令。
   - 涉及：全部 `cli/*.cpp`，先做 task 再推广。
   - 验收：`task.cpp` < 500 行、`step.cpp` < 400 行；新增命令样板 < 15 行。
-- [ ] **M2-5 View/Renderer 层**（P1，L）→ `view::Row{id,status,title,meta,extra}` + `render_text/render_json`；`print_both` 调用点改为 `out.print(view)`。
+- [ ] **M2-5 View/Renderer 层**（P1，L）→ 新增 `util/view.{hpp,cpp}`（`Row` + `text` + `to_json`）；`plan/line/task list` 已改用它；剩 `step list`、`status`、`tree` 等与 `out.print(view)`。
   - 涉及：`util/output.*`、`cli/{task,step,plan,line,query}.cpp`。
   - 验收：文本与 JSON 同源；新增列只改一处；CJK 对齐正确。
 - [ ] **M2-6 错误模型**（P1，M）→ `SeleError` 已独立为 `cli/error.hpp`；`fail` 改为抛出；`add_command` 与 `main` 统一捕获并输出 Error/Suggestion，退出码保持（1/2/3/4 已验证）。`make_context` 已改为抛异常；错误 `next` 提示留待后续。
@@ -292,5 +292,5 @@
 | 2026-11-27 | M2-6 主体 | `fail` 抛出 `SeleError`；`add_command`/`main` 统一捕获；check 失败退出码 3 验证 | 提交为 0.22.33 |
 | 2026-11-27 | M5-3 验证 | 下载 jq 后 e2e 83/83；版本断言改为正则 | 提交为 0.22.34 |
 | 2026-11-27 | M2-6 完成 | `make_context` 不再 `std::exit`，改为抛 `SeleError`；e2e 83/83 | 提交为 0.22.35 |
-| 2026-11-27 | M5-4 部分 | 删除冗余 `cli/commands.hpp`，声明统一在 `common.hpp`；e2e 83/83 | 提交为 0.22.37 |
+| 2026-11-27 | M5-4 部分 | 删除冗余 `cli/commands.hpp`，声明统一在 `common.hpp`；e2e 83/83 | 提交为 0.22.38 |
 | 2026-11-27 | M5-3 部分 | `sele_v2_tests.sh` 头注释去 0.20.0，标注 jq 依赖 | 未提交 |

@@ -1,5 +1,8 @@
 #include "cli/commands.hpp"
 #include "cli/common.hpp"
+#include "cli/error.hpp"
+#include "util/color.hpp"
+#include "util/output.hpp"
 
 #include <CLI/CLI.hpp>
 #include <sele_version.hpp>
@@ -82,6 +85,18 @@ Flags: --output text|json  --color auto|always|never  --no-hints
         app.parse(argc, argv);
     } catch (const CLI::ParseError& error) {
         return app.exit(error);
+    } catch (const cli::SeleError& error) {
+        util::color::init(util::color::Mode::AUTO);
+        util::Output out(global.output == "json" ? util::Output::Format::JSON
+                                                  : util::Output::Format::TEXT);
+        out.error(error.what(), error.suggestion);
+        return error.code;
+    } catch (const std::exception& error) {
+        util::color::init(util::color::Mode::AUTO);
+        util::Output out(global.output == "json" ? util::Output::Format::JSON
+                                                  : util::Output::Format::TEXT);
+        out.error(error.what());
+        return exit_codes::ENV_ERROR;
     }
     return exit_code;
 }

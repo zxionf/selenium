@@ -3,8 +3,8 @@
 > 依据：`docs/review/sele-v1-261127-143014-63926e68.md`（基线 `main@63926e68`，0.21.4）
 > 性质：计划文档。**不写入 `.sele/`**；如需按此执行，由人创建 plan/line/task。
 > 勾选表示已完成，并在行尾补 `→ commit`。优先级 P0（正确性）> P1（结构）> P2（体验/工程）。
-> 当前进度（0.22.32）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M2-3/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M2-4 已迁移 77 个命令（task/step/plan/line 组完成）；M4-5/M5-1/M5-2/M5-3/M5-4 部分完成。`core_tests` + `sele_color` 通过；e2e 因本机缺 `jq` 未全跑。
-> 版本序列：0.22.0…0.22.24 见上；0.22.25 = 1ac19cd；0.22.26 = 55aecba；0.22.27 = a2a4efa；0.22.28 = b32fb2d；0.22.29 = d1022ff；0.22.30 = 389823e；0.22.31 = fbc90be；0.22.32 = 本次提交。
+> 当前进度（0.22.33）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M2-3/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M2-4 已迁移 77 个命令（task/step/plan/line 组完成）；M2-6 主要部分完成；M4-5/M5-1/M5-2/M5-3/M5-4 部分完成。`core_tests` + `sele_color` 通过；e2e 因本机缺 `jq` 未全跑。
+> 版本序列：0.22.0…0.22.24 见上；0.22.25 = 1ac19cd；0.22.26 = 55aecba；0.22.27 = a2a4efa；0.22.28 = b32fb2d；0.22.29 = d1022ff；0.22.30 = 389823e；0.22.31 = fbc90be；0.22.32 = a82e972；0.22.33 = 本次提交。
 
 ## 0. 目标
 
@@ -115,7 +115,7 @@
 - [ ] **M2-5 View/Renderer 层**（P1，L）→ `view::Row{id,status,title,meta,extra}` + `render_text/render_json`；`print_both` 调用点改为 `out.print(view)`。
   - 涉及：`util/output.*`、`cli/{task,step,plan,line,query}.cpp`。
   - 验收：文本与 JSON 同源；新增列只改一处；CJK 对齐正确。
-- [ ] **M2-6 错误模型**（P1，M）→ `SeleError` + 统一捕获；错误消息补齐 `suggestion`/`next`；`make_context` 不再 `std::exit`。
+- [ ] **M2-6 错误模型**（P1，M）→ `SeleError` 已独立为 `cli/error.hpp`；`fail` 改为抛出；`add_command` 与 `main` 统一捕获并输出 Error/Suggestion，退出码保持（1/2/3/4 已验证）。剩：错误 `next` 提示与 `make_context` 去 `std::exit`。
   - 验收：所有失败路径均输出 `Error/Suggestion/Next`；JSON 错误含 `exit_code`。
 - [ ] **M2-7 按生命周期拆文件**（P2，M）→ `task.cpp` 拆为 `task_query.cpp` / `task_lifecycle.cpp` / `task_admin.cpp`；`step.cpp` 同理。
 
@@ -289,4 +289,5 @@
 | 2026-11-27 | M2-4 query 视图 | `tree`、`log` 迁移 | 提交为 0.22.30 |
 | 2026-11-27 | M2-4 query 完成 | `check` 迁移，query 组全部完成 | 提交为 0.22.31 |
 | 2026-11-27 | M2-4 git 完成 | `commit/stash/stash pop/branch create/branch switch/reconcile` 迁移；git 组完成 | 提交为 0.22.32 |
+| 2026-11-27 | M2-6 主体 | `fail` 抛出 `SeleError`；`add_command`/`main` 统一捕获；check 失败退出码 3 验证 | 提交为 0.22.33 |
 | 2026-11-27 | M5-3 部分 | `sele_v2_tests.sh` 头注释去 0.20.0，标注 jq 依赖 | 未提交 |

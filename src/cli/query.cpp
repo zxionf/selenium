@@ -664,6 +664,8 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             }
             ctx->out.print_both(util::color::success("check passed"),
                                 {{"command", "check"}, {"ok", true}, {"problems", problems}});
+        } catch (const cli::SeleError&) {
+            throw;
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
         }

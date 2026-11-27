@@ -60,9 +60,9 @@ bool task_ready(const core::model::Task& task, const std::vector<core::model::Pl
 // Ready tasks in dependency order (uses the store snapshot).
 std::vector<core::model::Task> ready_tasks(Context& ctx);
 
-// Print an error in the active output format and set the process exit code.
-void fail(Context& ctx, int& exit_code, int code, const std::string& message,
-          const std::string& suggestion = "");
+// Throw SeleError for failures; the command wrapper prints it and exits.
+[[noreturn]] void fail(Context& ctx, int& exit_code, int code, const std::string& message,
+                       const std::string& suggestion = "");
 
 // Success output with optional next-step hints (suppressed by --no-hints).
 void succeed(Context& ctx, const std::string& text, const nlohmann::json& json,

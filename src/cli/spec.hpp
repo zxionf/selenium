@@ -1,24 +1,13 @@
 #pragma once
 
 #include "cli/common.hpp"
+#include "cli/error.hpp"
 
 #include <functional>
-#include <stdexcept>
 #include <string>
 #include <utility>
 
 namespace cli {
-
-// Expected command failure. `code` is the process exit code; the wrapper in
-// add_command prints it as an Error/Suggestion block and sets exit_code.
-struct SeleError : std::runtime_error {
-    SeleError(int code, std::string message, std::string suggestion = "")
-        : std::runtime_error(std::move(message)), code(code),
-          suggestion(std::move(suggestion)) {}
-
-    int code;
-    std::string suggestion;
-};
 
 // Handler runs with an initialized Context and returns the process exit code.
 // Throw SeleError for usage/state failures; other exceptions become ENV_ERROR.
@@ -35,9 +24,11 @@ inline CLI::App* add_command(CLI::App& parent, GlobalOptions& global, int& exit_
         try {
             exit_code = handler(*ctx);
         } catch (const SeleError& error) {
-            fail(*ctx, exit_code, error.code, error.what(), error.suggestion);
+            ctx->out.error(error.what(), error.suggestion);
+            exit_code = error.code;
         } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
+            ctx->out.error(error.what());
+            exit_code = exit_codes::ENV_ERROR;
         }
     });
     return cmd;

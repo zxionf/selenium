@@ -1,5 +1,6 @@
 #include "cli/common.hpp"
 
+#include "cli/error.hpp"
 #include "core/config.hpp"
 #include "core/entity.hpp"
 #include "core/event.hpp"
@@ -226,8 +227,9 @@ std::vector<core::model::Task> ready_tasks(Context& ctx) {
 
 void fail(Context& ctx, int& exit_code, int code, const std::string& message,
           const std::string& suggestion) {
-    ctx.out.error(message, suggestion);
-    exit_code = code;
+    (void)ctx;
+    (void)exit_code;
+    throw cli::SeleError(code, message, suggestion);
 }
 
 void succeed(Context& ctx, const std::string& text, const nlohmann::json& json,

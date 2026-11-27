@@ -940,15 +940,12 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                             {"steps", item.steps.size()}};
                 rows.push_back(std::move(row));
             }
-            std::ostringstream text;
-            text << "Tasks: " << rows.size();
-            if (rows.empty()) {
-                text << "\n  No tasks match. Add one: sele task add \"<title>\" --line <line>";
-            }
-            for (const auto& row : rows) text << "\n" << util::view::text(row);
-            ctx.out.print_both(text.str(),
-                               {{"command", "task.list"},
-                                {"items", util::view::to_json(rows)}});
+            ctx.out.print_both(
+                util::view::list_text(
+                    "Tasks",
+                    "No tasks match. Add one: sele task add \"<title>\" --line <line>",
+                    rows),
+                {{"command", "task.list"}, {"items", util::view::to_json(rows)}});
             return 0;
         });
     list_cmd->add_option("--plan", list_args->plan, "Filter by plan");

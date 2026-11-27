@@ -209,16 +209,13 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                             {"lines", item.lines.size()}};
                 rows.push_back(std::move(row));
             }
-            std::ostringstream text;
-            text << "Plans: " << rows.size();
-            if (rows.empty()) {
-                text << "\n  No plans yet. Create one: sele plan new <id> --goal <g> "
-                        "--acceptance <a> --lines <l>";
-            }
-            for (const auto& row : rows) text << "\n" << util::view::text(row);
-            ctx.out.print_both(text.str(),
-                               {{"command", "plan.list"},
-                                {"items", util::view::to_json(rows)}});
+            ctx.out.print_both(
+                util::view::list_text(
+                    "Plans",
+                    "No plans yet. Create one: sele plan new <id> --goal <g> "
+                    "--acceptance <a> --lines <l>",
+                    rows),
+                {{"command", "plan.list"}, {"items", util::view::to_json(rows)}});
             return 0;
         });
     list_cmd->add_option("--status", list_args->status, "Filter by status");

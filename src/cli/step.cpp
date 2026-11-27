@@ -2,6 +2,7 @@
 
 #include "cli/refs.hpp"
 #include "cli/spec.hpp"
+#include "util/view.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/state.hpp"
@@ -883,19 +884,29 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                       list_args->line, task)) {
                 return code;
             }
-            nlohmann::json items = nlohmann::json::array();
+            std::vector<util::view::Row> rows;
             for (const auto& item : task.steps) {
-                items.push_back({{"id", item.id},
-                                 {"title", item.title},
-                                 {"status", item.status},
-                                 {"requires_review", item.requires_review}});
+                util::view::Row row;
+                row.status = item.status;
+                row.key = (task.current_step == item.id ? "* " : "") + item.id;
+                row.title = item.title;
+                if (item.requires_review) row.meta = "[review]";
+                if (item.locked) {
+                    row.meta += (row.meta.empty() ? "" : " ");
+                    row.meta += "[locked]";
+                }
+                row.data = {{"id", item.id},
+                            {"title", item.title},
+                            {"status", item.status},
+                            {"requires_review", item.requires_review}};
+                rows.push_back(std::move(row));
             }
             ctx.out.print_both(
-                "Steps: " + std::to_string(items.size()) +
-                    (items.empty()
-                         ? "\n  No steps yet. Add one: sele step add <task> \"<title>\""
-                         : ""),
-                {{"task", task.id}, {"current_step", task.current_step}, {"items", items}});
+                util::view::list_text(
+                    "Steps", "No steps yet. Add one: sele step add <task> \"<title>\"", rows),
+                {{"task", task.id},
+                 {"current_step", task.current_step},
+                 {"items", util::view::to_json(rows)}});
             return 0;
         });
     list_cmd->add_option("task", list_args->task,

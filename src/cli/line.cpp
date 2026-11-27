@@ -396,16 +396,13 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                             {"goal", item.goal}};
                 rows.push_back(std::move(row));
             }
-            std::ostringstream text;
-            text << "Lines: " << rows.size();
-            if (rows.empty()) {
-                text << "\n  No lines yet. Create one: sele line new <id> --plan <plan> "
-                        "--goal <g> --acceptance <a> --modules <m>";
-            }
-            for (const auto& row : rows) text << "\n" << util::view::text(row);
-            ctx.out.print_both(text.str(),
-                               {{"command", "line.list"},
-                                {"items", util::view::to_json(rows)}});
+            ctx.out.print_both(
+                util::view::list_text(
+                    "Lines",
+                    "No lines yet. Create one: sele line new <id> --plan <plan> "
+                    "--goal <g> --acceptance <a> --modules <m>",
+                    rows),
+                {{"command", "line.list"}, {"items", util::view::to_json(rows)}});
             return 0;
         });
     list_cmd->add_option("--plan", list_args->plan, "Filter by plan");

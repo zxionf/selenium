@@ -21,6 +21,10 @@ struct Row {
 // spaces when meta is empty.
 std::string text(const Row& row);
 
+// "<title>: <n>" plus one line per row; empty lists append the hint line.
+std::string list_text(const std::string& title, const std::string& empty_hint,
+                      const std::vector<Row>& rows);
+
 // Array of row.data, preserving order.
 nlohmann::json to_json(const std::vector<Row>& rows);
 

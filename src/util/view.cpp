@@ -19,4 +19,12 @@ nlohmann::json to_json(const std::vector<Row>& rows) {
     return items;
 }
 
+std::string list_text(const std::string& title, const std::string& empty_hint,
+                      const std::vector<Row>& rows) {
+    std::string out = title + ": " + std::to_string(rows.size());
+    if (rows.empty() && !empty_hint.empty()) out += "\n  " + empty_hint;
+    for (const auto& row : rows) out += "\n" + text(row);
+    return out;
+}
+
 } // namespace util::view

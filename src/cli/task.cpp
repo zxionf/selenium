@@ -196,6 +196,10 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
 
         std::ostringstream text;
         nlohmann::json lines_json = nlohmann::json::array();
+        if (selected.empty()) {
+            text << "No lines yet. Create one: sele line new <id> --plan <plan> --goal <g> "
+                    "--acceptance <a> --modules <m>\n";
+        }
         for (const auto& line : selected) {
             std::vector<core::model::Task> visible;
             for (const auto& candidate : line.tasks) {
@@ -204,18 +208,31 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             }
             const auto ordered = topo_sort(visible);
             text << "Line " << line.plan << "." << line.id << " [" << line.status << "]\n";
+            if (visible.empty()) text << "  (no tasks; add one with sele task add \"<title>\")\n";
             nlohmann::json items = nlohmann::json::array();
             for (const auto& candidate : ordered) {
                 const std::string display = util::color::short_status(candidate.status);
                 const std::size_t padding =
                     util::text::visible_width(display) < 7 ? 7 - util::text::visible_width(display) : 1;
+                int done = 0;
+                for (const auto& step : candidate.steps) {
+                    if (step.status == "done" || step.status == "skipped") ++done;
+                }
+                const std::string progress =
+                    std::to_string(done) + "/" + std::to_string(candidate.steps.size());
                 text << "  " << candidate.id << "  "
-                     << util::color::status(candidate.status) << std::string(padding, ' ')
-                     << candidate.title << "\n";
+                     << util::color::status(candidate.status) << std::string(padding, ' ');
+                if (!candidate.steps.empty()) {
+                    text << util::color::progress(progress) << "  ";
+                }
+                if (candidate.status == "pending_review") text << "[review]  ";
+                text << candidate.title << "\n";
                 items.push_back({{"id", candidate.id},
                                  {"uid", candidate.uid},
                                  {"title", candidate.title},
                                  {"status", candidate.status},
+                                 {"steps_done", done},
+                                 {"steps_total", candidate.steps.size()},
                                  {"depends", candidate.depends}});
             }
             lines_json.push_back({{"plan", line.plan},
@@ -590,8 +607,9 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Kept " + item.id + " (skip count reset)",
-                            {{"task", item.id}, {"skipped_count", 0}});
+        succeed(*ctx, "Kept " + item.id + " (skip count reset)",
+                {{"task", item.id}, {"skipped_count", 0}},
+                {"sele task resume " + item.id});
     });
 
     auto resume_args = std::make_shared<SelectArgs>();
@@ -619,7 +637,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Resumed " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Resumed " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele step start " + item.id});
     });
 
     auto done_args = std::make_shared<SelectArgs>();
@@ -717,7 +736,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Failed " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Failed " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele task retry " + item.id});
     });
 
     auto retry_args = std::make_shared<SelectArgs>();
@@ -742,7 +762,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Retried " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Retried " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele task start " + item.id});
     });
 
     auto block_args = std::make_shared<FailArgs>();
@@ -768,7 +789,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Blocked " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Blocked " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele task unblock " + item.id});
     });
 
     auto unblock_args = std::make_shared<SelectArgs>();
@@ -796,7 +818,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Unblocked " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Unblocked " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele task start " + item.id});
     });
 
     auto verify_args = std::make_shared<VerifyArgs>();
@@ -889,8 +912,8 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Rejected " + item.id,
-                            {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Rejected " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele task start " + item.id});
     });
 
     auto update_args = std::make_shared<UpdateTaskArgs>();
@@ -920,10 +943,11 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Updated " + item.id,
-                            {{"task", item.id},
-                             {"modules", item.modules},
-                             {"review_policy", item.review_policy}});
+        succeed(*ctx, "Updated " + item.id,
+                {{"task", item.id},
+                 {"modules", item.modules},
+                 {"review_policy", item.review_policy}},
+                {"sele task status " + item.id});
     });
 
     auto status_args = std::make_shared<SelectArgs>();
@@ -970,6 +994,9 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             }
             std::ostringstream text;
             text << "Tasks: " << items.size();
+            if (items.empty()) {
+                text << "\n  No tasks match. Add one: sele task add \"<title>\" --line <line>";
+            }
             for (const auto& item : items) {
                 text << "\n  " << util::color::status(item["status"].get<std::string>())
                      << "  " << item["plan"].get<std::string>() << "."
@@ -1037,10 +1064,9 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Moved " + item.id + " to " + item.plan + "." + item.line,
-                            {{"task", item.id},
-                             {"plan", item.plan},
-                             {"line", item.line}});
+        succeed(*ctx, "Moved " + item.id + " to " + item.plan + "." + item.line,
+                {{"task", item.id}, {"plan", item.plan}, {"line", item.line}},
+                {"sele task locate " + item.id});
     });
 
     auto archive_args = std::make_shared<SelectArgs>();
@@ -1069,7 +1095,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Archived " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Archived " + item.id, {{"task", item.id}, {"status", item.status}});
     });
 
     auto revive_args = std::make_shared<SelectArgs>();
@@ -1099,6 +1125,7 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Revived " + item.id, {{"task", item.id}, {"status", item.status}});
+        succeed(*ctx, "Revived " + item.id, {{"task", item.id}, {"status", item.status}},
+                {"sele task start " + item.id});
     });
 }

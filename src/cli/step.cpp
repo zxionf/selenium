@@ -188,18 +188,28 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                                 : 1;
             text << task.id << "  " << util::color::status(task.status)
                  << std::string(task_padding, ' ') << task.title << "\n";
+            if (task.steps.empty()) {
+                text << "  (no steps; add one with sele step add " << task.id
+                     << " \"<title>\")\n";
+            }
             nlohmann::json items = nlohmann::json::array();
             for (const auto& item : task.steps) {
                 const std::string display = util::color::short_status(item.status);
                 const std::size_t padding =
                     util::text::visible_width(display) < 7 ? 7 - util::text::visible_width(display) : 1;
-                text << "  " << item.id << "  " << util::color::status(item.status)
-                     << std::string(padding, ' ') << item.title << "\n";
+                const bool current = item.id == task.current_step;
+                text << "  " << (current ? "* " : "  ") << item.id << "  "
+                     << util::color::status(item.status) << std::string(padding, ' ')
+                     << item.title;
+                if (item.requires_review) text << "  [review]";
+                if (item.locked) text << "  [locked]";
+                text << "\n";
                 items.push_back({{"id", item.id},
                                  {"title", item.title},
                                  {"status", item.status},
                                  {"requires_review", item.requires_review},
-                                 {"locked", item.locked}});
+                                 {"locked", item.locked},
+                                 {"current", current}});
             }
             tasks_json.push_back({{"id", task.id},
                                   {"title", task.title},
@@ -476,8 +486,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Jumped to " + target->id + " in " + task.id,
-                            {{"task", task.id}, {"step", target->id}, {"status", target->status}});
+        succeed(*ctx, "Jumped to " + target->id + " in " + task.id,
+                {{"task", task.id}, {"step", target->id}, {"status", target->status}},
+                {"sele step done " + task.id + " " + target->id});
     });
 
     auto lock_args = std::make_shared<SkipArgs>();
@@ -510,8 +521,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Locked " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"locked", true}});
+        succeed(*ctx, "Locked " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"locked", true}},
+                {"sele step list " + task.id});
     });
 
     auto unlock_args = std::make_shared<StepArgs>();
@@ -544,8 +556,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Unlocked " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"locked", false}});
+        succeed(*ctx, "Unlocked " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"locked", false}},
+                {"sele step list " + task.id});
     });
 
     auto fail_step_args = std::make_shared<SkipArgs>();
@@ -584,8 +597,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Failed " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"status", item->status}});
+        succeed(*ctx, "Failed " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                {"sele step unblock " + task.id + " " + item->id});
     });
 
     auto block_step_args = std::make_shared<SkipArgs>();
@@ -624,8 +638,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Blocked " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"status", item->status}});
+        succeed(*ctx, "Blocked " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                {"sele step unblock " + task.id + " " + item->id});
     });
 
     auto unblock_step_args = std::make_shared<StepArgs>();
@@ -659,8 +674,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Unblocked " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"status", item->status}});
+        succeed(*ctx, "Unblocked " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                {"sele step start " + task.id + " " + item->id});
     });
 
     auto approve_args = std::make_shared<StepArgs>();
@@ -693,8 +709,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Approved " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"status", item->status}});
+        succeed(*ctx, "Approved " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                {"sele step start " + task.id});
     });
 
     auto reject_args = std::make_shared<SkipArgs>();
@@ -729,8 +746,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Rejected " + item->id + " in " + task.id,
-                            {{"task", task.id}, {"step", item->id}, {"status", item->status}});
+        succeed(*ctx, "Rejected " + item->id + " in " + task.id,
+                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                {"sele step done " + task.id + " " + item->id});
     });
 
     auto update_args = std::make_shared<UpdateArgs>();
@@ -774,11 +792,12 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Updated " + item->id + " in " + task.id,
-                            {{"task", task.id},
-                             {"step", item->id},
-                             {"title", item->title},
-                             {"requires_review", item->requires_review}});
+        succeed(*ctx, "Updated " + item->id + " in " + task.id,
+                {{"task", task.id},
+                 {"step", item->id},
+                 {"title", item->title},
+                 {"requires_review", item->requires_review}},
+                {"sele step list " + task.id});
     });
 
     auto delete_args = std::make_shared<SkipArgs>();
@@ -832,8 +851,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Deleted " + removed + " from " + task.id,
-                            {{"task", task.id}, {"step", removed}});
+        succeed(*ctx, "Deleted " + removed + " from " + task.id,
+                {{"task", task.id}, {"step", removed}},
+                {"sele step list " + task.id});
     });
 
     auto move_step_args = std::make_shared<MoveStepArgs>();
@@ -904,10 +924,9 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Moved " + moved.id + " after " + move_step_args->after,
-                            {{"task", task.id},
-                             {"step", moved.id},
-                             {"after", move_step_args->after}});
+        succeed(*ctx, "Moved " + moved.id + " after " + move_step_args->after,
+                {{"task", task.id}, {"step", moved.id}, {"after", move_step_args->after}},
+                {"sele step list " + task.id});
     });
 
     auto list_args = std::make_shared<ListArgs>();
@@ -931,7 +950,10 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                              {"status", item.status},
                              {"requires_review", item.requires_review}});
         }
-        ctx->out.print_both("Steps: " + std::to_string(items.size()),
+        ctx->out.print_both("Steps: " + std::to_string(items.size()) +
+                                (items.empty()
+                                     ? "\n  No steps yet. Add one: sele step add <task> \"<title>\""
+                                     : ""),
                             {{"task", task.id}, {"current_step", task.current_step}, {"items", items}});
     });
 }

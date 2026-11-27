@@ -9,9 +9,9 @@
 namespace util {
 
 void Output::print_text(const std::string& message) {
-    if (format_ == Format::TEXT) {
-        std::cout << message << '\n';
-    }
+    if (format_ != Format::TEXT) return;
+    std::cout << message;
+    if (message.empty() || message.back() != '\n') std::cout << '\n';
 }
 
 void Output::print_json(const nlohmann::json& json) {

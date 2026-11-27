@@ -3,7 +3,8 @@
 > 依据：`docs/review/sele-v1-261127-143014-63926e68.md`（基线 `main@63926e68`，0.21.4）
 > 性质：计划文档。**不写入 `.sele/`**；如需按此执行，由人创建 plan/line/task。
 > 勾选表示已完成，并在行尾补 `→ commit`。优先级 P0（正确性）> P1（结构）> P2（体验/工程）。
-> 当前进度（0.22.0）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M3-1/M3-2/M3-3/M3-4/M4-1/M4-2/M4-3/M4-6/M5-6 完成；M3-4/M4-4/M4-5/M5-1/M5-2/M5-4 部分完成。剩余见各条备注。`core_tests` 通过；e2e 因本机缺 `jq` 未全跑。
+> 当前进度（0.22.1）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M3-1/M3-2/M3-3/M3-4/M3-5/M3-6/M3-7/M4-1/M4-2/M4-3/M4-6/M5-6 完成；M4-4/M4-5/M5-1/M5-2/M5-4 部分完成。剩余见各条备注。`core_tests` 通过；e2e 因本机缺 `jq` 未全跑。
+> 注意：`v0.22.0` tag 指向 `506084f`；其后继续的改动需作为后续提交（建议 0.22.1）再打 tag。
 
 ## 0. 目标
 
@@ -131,11 +132,11 @@
   - 验收：每个写命令有 next 建议；`--no-hints` 与 JSON 无提示。
 - [x] **M3-4 错误可执行化**（P1，M）→ 已统一 refs 层的查找/迁移错误建议（`Task/Line/Plan not found`、`cannot go from X to Y`、`No task in progress`、`No line selected`）；部分命令的 `Step not found` 等仍可继续补。
   - 验收：20 条高频错误逐一有 `Next:`；新增 e2e 断言错误结构。
-- [ ] **M3-5 空状态与首次引导**（P1，S）→ 无 plan/line/task/step、`next` 为空、`--all` 无结果时给引导命令。
+- [x] **M3-5 空状态与首次引导**（P1，S）→ `next` 空态原因、`plan/line/task/step list` 空结果、`task/step` 视图无子项时均输出可执行引导；无当前 line 时给出 `line switch`/`--all` 提示。
   - 验收：空仓库 `sele next` 输出 `sele plan new ...` 引导。
-- [ ] **M3-6 status/next 可解释**（P1，M）→ `status` 增加当前 plan/line/task/step、review 队列、阻塞原因、drift、模块警告（彩色）；`next` 为空时说明原因（有 in_progress / plan 非 active / 依赖未完成）。
+- [x] **M3-6 status/next 可解释**（P1，M）→ `status` 已有 warnings/当前 task；`next` 为空时输出 `Blocked:` 原因（无 plan、plan/line 非 active、有 in_progress、依赖未完成），JSON 加 `"blocked": []`；`status` 增加 review 队列/当前 step 仍可继续。
   - 验收：任一阻塞场景能一句话解释"为什么没有 ready"。
-- [ ] **M3-7 视图增强**（P1，M）→ `sele task` 增加 `step done/total`、依赖、`review` 标记；`sele step` 增加当前指针与 review/lock 标记；长标题按终端宽度截断。
+- [x] **M3-7 视图增强**（P1，M）→ `sele task` 显示 `done/total` 进度与 `[review]`；`sele step` 用 `*` 标记当前 step，并显示 `[review]`/`[locked]`；JSON 增加 `steps_done/steps_total/current`；CJK 宽度对齐。
   - 验收：80 列终端不折行；CJK 标题对齐。
 - [ ] **M3-8 log/check/tree 可读性**（P1，S）→ `log` 分列（时间/操作/对象/摘要）+ 相对时间；`check` 按类别分组并给修复命令；`tree` 用连接线（可选 ASCII）。
 - [ ] **M3-9 help 重写**（P1，M）→ 顶层 help 增加工作流概览、退出码、环境变量、5 条示例；每个子命令 footer 至少 1 条示例；`sele help <cmd>` 可用；`--help` 不依赖颜色。
@@ -154,6 +155,7 @@
 - [x] **M4-4 成功/警告/提示着色**（P1，S）→ 主要写命令经 `succeed()` 绿色输出；`init/version/check`、status 警告/ID、log 时间、模块警告、locate 路径已着色。剩余管理命令的 `print_both` 继续迁移。
   - 已完成：`init`/`version`/`check passed` 成功色、`status` 警告与 ID、`log` 时间、模块警告；剩余：其余写命令成功消息统一。
 - [ ] **M4-5 全命令颜色审计**（P1，M）→ 按清单逐项确认：`init/version/config/cache rebuild`、`plan list/show/status`、`line list/status/check`、`task list/status/locate`、`step list`、`log/tree/next/status/check`、`git health`、`agent`；`git status/diff/log` 保持原样透传（由 git 自己着色）。
+  - 进展：主要写命令已走 `succeed()`；剩余 `line dep-add/dep-remove`、`plan archive/restore` 等非关键路径仍用 `print_both`。
   - 验收：清单全勾；`--color always` 下每个命令至少有 1 处语义色（纯数据命令除外）。
 - [x] **M4-6 宽度/对齐**（P1，S）→ `util::text::visible_width`（去 ANSI + CJK 双宽实现），替换 `short_status(...).size()` 手算 padding。
   - 验收：中文标题/状态混排对齐；单测覆盖全角、emoji 退化。
@@ -162,7 +164,7 @@
 
 ## 9. M5：文档与工程收尾（2d）
 
-- [x] **M5-1 版本单一源**（P1，S）→ 版本只在 `CMakeLists.txt` 定义，现为 **0.22.0**；README/AGENTS 已同步；`docs/sele-0.21.3*.md` 保留为行为基线文档。
+- [x] **M5-1 版本单一源**（P1，S）→ 版本只在 `CMakeLists.txt` 定义，现为 **0.22.1**；README/AGENTS 已同步；`docs/sele-0.21.3*.md` 保留为行为基线文档。
 - [x] **M5-2 文档重构**（P1，S）→ README 命令表与快捷方式已补全；`docs/README.md` 收录 `todo.md`/`review/`；0.21.3 文档哈希未重命名，保留为基线。
 - [ ] **M5-3 测试整理**（P1，S）→ 脚本头注释去掉 0.20.0；Windows 上通过 `bash` 或移植关键用例；新增 UX/颜色用例。
 - [ ] **M5-4 清理**（P2，S）→ `.tmp` 已删除；`build*/` 已 ignore；`commands.hpp` 合并与 `test_proj/` 去留未做。
@@ -251,3 +253,5 @@
 | 2026-11-27 | M1-5、M2-2、M3-2（含 `--next`） | `core_tests`；`task start --next`/`next`/`task` 拓扑序；暂停后重启；依赖任务只显示 T1 ready | store 快照按 generation 失效；`task_ready` 移入 common |
 | 2026-11-27 | M2-1 refs 收敛 | 全链路 smoke（init→plan→line→task→step→task done→line/plan done→check）；`git health` | 新增 `cli/refs.*`；plan/line/task/step/git 重复加载函数删除 |
 | 2026-11-27 | M3-3/M3-4、M5-6；版本 0.22.0 | 成功色 + Next hint（text/JSON/`--no-hints`）；迁移错误建议；`completion bash|zsh|fish` | 新增 `util/output::success`、`cli/completion.cpp`；文档同步 |
+| 2026-11-27 | 提交/tag 0.22.0；M3-6；剩余写命令成功色 | `next` 空态原因（无 plan/plan 非 active/line 非 active/in_progress/依赖）；unblock 等成功色 | tag `v0.22.0` 指向 506084f；后续改动待 0.22.1 |
+| 2026-11-27 | M3-5、M3-7；0.22.1 收尾 | task 进度/`[review]`、step 当前指针/`[review]`/`[locked]`、空态引导；`print_text` 去重复空行 | 版本 0.22.1，提交并打 `v0.22.1` |

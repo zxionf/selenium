@@ -203,8 +203,9 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Activated line " + item.plan + "." + item.id,
-                            {{"line", item.id}, {"status", item.status}});
+        succeed(*ctx, "Activated line " + item.plan + "." + item.id,
+                {{"line", item.id}, {"status", item.status}},
+                {"sele task add \"<title>\""});
     });
 
     auto switch_args = std::make_shared<SwitchArgs>();
@@ -262,8 +263,9 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Switched to " + plan + "." + item.id,
-                            {{"plan", plan}, {"line", item.id}});
+        succeed(*ctx, "Switched to " + plan + "." + item.id,
+                {{"plan", plan}, {"line", item.id}},
+                {"sele task list"});
     });
 
     auto status_args = std::make_shared<StatusArgs>();
@@ -361,8 +363,9 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Blocked line " + item.plan + "." + item.id,
-                            {{"line", item.id}, {"status", item.status}});
+        succeed(*ctx, "Blocked line " + item.plan + "." + item.id,
+                {{"line", item.id}, {"status", item.status}},
+                {"sele line unblock " + item.id});
     });
 
     auto unblock_args = std::make_shared<SwitchArgs>();
@@ -384,8 +387,9 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Unblocked line " + item.plan + "." + item.id,
-                            {{"line", item.id}, {"status", item.status}});
+        succeed(*ctx, "Unblocked line " + item.plan + "." + item.id,
+                {{"line", item.id}, {"status", item.status}},
+                {"sele line status " + item.id});
     });
 
     auto abandon_args = std::make_shared<AbandonArgs>();
@@ -408,8 +412,8 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Abandoned line " + item.plan + "." + item.id,
-                            {{"line", item.id}, {"status", item.status}});
+        succeed(*ctx, "Abandoned line " + item.plan + "." + item.id,
+                {{"line", item.id}, {"status", item.status}});
     });
 
     auto list_args = std::make_shared<ListArgs>();
@@ -431,6 +435,10 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             }
             std::ostringstream text;
             text << "Lines: " << items.size();
+            if (items.empty()) {
+                text << "\n  No lines yet. Create one: sele line new <id> --plan <plan> "
+                        "--goal <g> --acceptance <a> --modules <m>";
+            }
             for (const auto& item : items) {
                 text << "\n  " << util::color::status(item["status"].get<std::string>())
                      << "  " << item["plan"].get<std::string>() << "."

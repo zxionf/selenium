@@ -209,6 +209,10 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             }
             std::ostringstream text;
             text << "Plans: " << items.size();
+            if (items.empty()) {
+                text << "\n  No plans yet. Create one: sele plan new <id> --goal <g> "
+                        "--acceptance <a> --lines <l>";
+            }
             for (const auto& item : items) {
                 text << "\n  " << util::color::status(item["status"].get<std::string>())
                      << "  " << item["id"].get<std::string>() << "  "
@@ -257,7 +261,8 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Switched to plan " + item.id, {{"plan", item.id}});
+        succeed(*ctx, "Switched to plan " + item.id, {{"plan", item.id}},
+                {"sele line switch <line>"});
     });
 
     auto submit_args = std::make_shared<SubmitArgs>();
@@ -284,8 +289,9 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Submitted plan " + item.id,
-                            {{"plan", item.id}, {"status", item.status}});
+        succeed(*ctx, "Submitted plan " + item.id,
+                {{"plan", item.id}, {"status", item.status}},
+                {"sele plan approve " + item.id + " --by human:<name>"});
     });
 
     auto approve_args = std::make_shared<ApproveArgs>();
@@ -334,8 +340,9 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Rejected plan " + item.id,
-                            {{"plan", item.id}, {"status", item.status}});
+        succeed(*ctx, "Rejected plan " + item.id,
+                {{"plan", item.id}, {"status", item.status}},
+                {"sele plan submit " + item.id});
     });
 
     auto done_args = std::make_shared<DoneArgs>();
@@ -435,8 +442,8 @@ void register_plan_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
             return;
         }
-        ctx->out.print_both("Aborted plan " + item.id,
-                            {{"plan", item.id}, {"status", item.status}});
+        succeed(*ctx, "Aborted plan " + item.id,
+                {{"plan", item.id}, {"status", item.status}});
     });
 
     auto archive_args = std::make_shared<ArchiveArgs>();

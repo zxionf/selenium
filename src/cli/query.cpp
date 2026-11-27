@@ -117,6 +117,76 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& task : tasks) {
                 if (task.status == "in_progress") current = task.id;
             }
+
+            std::vector<std::string> blocked;
+            if (ready.empty()) {
+                const auto in_scope = [&](const core::model::Task& task) {
+                    if (!next_args->plan.empty() && task.plan != next_args->plan) return false;
+                    if (!next_args->line.empty() && task.line != next_args->line) return false;
+                    return true;
+                };
+                bool saw_plan = false;
+                for (const auto& plan : plans) {
+                    if (!next_args->plan.empty() && plan.id != next_args->plan) continue;
+                    saw_plan = true;
+                    if (plan.status != "active") {
+                        blocked.push_back("plan " + plan.id + " is " + plan.status +
+                                          " (run sele plan submit/approve)");
+                    }
+                }
+                if (!saw_plan) {
+                    blocked.push_back(
+                        "no plan yet (run sele plan new <id> --goal <g> --acceptance <a> --lines <l>)");
+                }
+                for (const auto& line : lines) {
+                    if (!next_args->plan.empty() && line.plan != next_args->plan) continue;
+                    if (!next_args->line.empty() && line.id != next_args->line) continue;
+                    if (line.status != "active") {
+                        blocked.push_back("line " + line.plan + "." + line.id + " is " +
+                                          line.status + " (run sele line activate " + line.id +
+                                          ")");
+                    }
+                }
+                for (const auto& task : tasks) {
+                    if (!in_scope(task)) continue;
+                    if (task.status == "in_progress") {
+                        blocked.push_back("task " + task.id +
+                                          " is in progress (finish or pause it)");
+                    }
+                    if (task.status != "todo" && task.status != "paused") continue;
+                    for (const auto& dep : task.depends) {
+                        if (dep.value("type", "") != "task") continue;
+                        const auto dep_uid = dep.value("uid", "");
+                        const auto dep_id = dep.value("id", "");
+                        bool done = false;
+                        for (const auto& candidate : tasks) {
+                            const bool matches =
+                                !dep_uid.empty()
+                                    ? candidate.uid == dep_uid
+                                    : (candidate.id == dep_id && candidate.plan == task.plan &&
+                                       candidate.line == task.line);
+                            if (matches && (candidate.status == "done" ||
+                                            candidate.status == "archived")) {
+                                done = true;
+                                break;
+                            }
+                        }
+                        if (!done) {
+                            blocked.push_back("task " + task.id + " waits for " +
+                                              (dep_id.empty() ? dep_uid : dep_id));
+                        }
+                    }
+                }
+                std::set<std::string> seen;
+                std::vector<std::string> unique;
+                for (const auto& reason : blocked) {
+                    if (seen.insert(reason).second) unique.push_back(reason);
+                }
+                blocked = std::move(unique);
+                if (blocked.size() > 5) blocked.resize(5);
+                if (blocked.empty()) blocked.push_back("no todo/paused task in scope");
+            }
+
             for (const auto& task : ready) {
                 items.push_back({{"id", task.id},
                                  {"uid", task.uid},
@@ -131,7 +201,11 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 text << "\n  " << task.id << " (" << task.plan << "." << task.line << ") "
                      << util::color::status(task.status) << "  " << task.title;
             }
-            nlohmann::json result = {{"command", "next"}, {"items", items}};
+            if (!blocked.empty()) {
+                text << "\n" << util::color::warn("Blocked:");
+                for (const auto& reason : blocked) text << "\n  " << reason;
+            }
+            nlohmann::json result = {{"command", "next"}, {"items", items}, {"blocked", blocked}};
             result["current"] = current.empty() ? nlohmann::json(nullptr) : nlohmann::json(current);
             ctx->out.print_both(text.str(), result);
         } catch (const std::exception& error) {

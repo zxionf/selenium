@@ -7,6 +7,7 @@
 #include "core/fs.hpp"
 #include "core/git.hpp"
 #include "core/id.hpp"
+#include "core/status.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
 
@@ -496,14 +497,6 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             const auto lines = core::store::load_lines(ctx->paths);
             const auto tasks = core::store::load_tasks(ctx->paths);
 
-            const auto allowed_status = [](const std::string& value,
-                                           std::initializer_list<const char*> allowed) {
-                for (const char* item : allowed) {
-                    if (value == item) return true;
-                }
-                return false;
-            };
-
             std::map<std::string, const core::model::Line*> line_index;
             std::map<std::string, const core::model::Task*> task_index;
             for (const auto& line : lines) line_index[line.plan + "." + line.id] = &line;
@@ -512,8 +505,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& plan : plans) {
                 if (!check_args->plan.empty() && plan.id != check_args->plan) continue;
                 if (plan.lines.empty()) problems.push_back("plan " + plan.id + " has no line");
-                if (!allowed_status(plan.status, {"draft", "pending_approval", "active", "done",
-                                                   "aborted", "archived"})) {
+                if (!core::status::is_plan(plan.status)) {
                     problems.push_back("plan " + plan.id + " has invalid status " + plan.status);
                 }
                 for (const auto& ref : plan.lines) {
@@ -525,8 +517,7 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& line : lines) {
                 if (!check_args->plan.empty() && line.plan != check_args->plan) continue;
                 if (!core::id::valid_name(line.id)) problems.push_back("invalid line id " + line.id);
-                if (!allowed_status(line.status,
-                                    {"draft", "active", "done", "blocked", "abandoned"})) {
+                if (!core::status::is_line(line.status)) {
                     problems.push_back("line " + line.id + " has invalid status " + line.status);
                 }
                 bool plan_found = false;
@@ -544,14 +535,11 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             for (const auto& task : tasks) {
                 if (!check_args->plan.empty() && task.plan != check_args->plan) continue;
                 if (!core::id::valid_name(task.id)) problems.push_back("invalid task id " + task.id);
-                if (!allowed_status(task.status, {"todo", "in_progress", "done", "pending_review",
-                                                  "paused", "blocked", "failed", "archived"})) {
+                if (!core::status::is_task(task.status)) {
                     problems.push_back("task " + task.id + " has invalid status " + task.status);
                 }
                 for (const auto& step : task.steps) {
-                    if (!allowed_status(step.status, {"todo", "in_progress", "done",
-                                                      "pending_review", "blocked", "failed",
-                                                      "skipped"})) {
+                    if (!core::status::is_step(step.status)) {
                         problems.push_back("step " + step.id + " in task " + task.id +
                                            " has invalid status " + step.status);
                     }

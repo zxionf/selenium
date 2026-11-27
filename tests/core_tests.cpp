@@ -5,6 +5,7 @@
 #include "core/hash.hpp"
 #include "core/id.hpp"
 #include "core/state.hpp"
+#include "core/status.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
 #include "util/text.hpp"
@@ -308,11 +309,24 @@ void test_store_roundtrip() {
     std::filesystem::remove_all(root);
 }
 
+void test_status_helpers() {
+    using namespace core::status;
+    CHECK(is_plan(kDraft));
+    CHECK(is_plan(kArchived));
+    CHECK(!is_plan(kInProgress));
+    CHECK(is_line(kAbandoned));
+    CHECK(is_task(kPendingReview));
+    CHECK(is_step(kSkipped));
+    CHECK(!is_step(kArchived));
+    CHECK(!is_task("bogus"));
+}
+
 } // namespace
 
 int main() {
     test_hash_and_ids();
     test_state_machine();
+    test_status_helpers();
     test_entity_roundtrip();
     test_color();
     test_text_width();

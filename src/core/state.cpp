@@ -1,5 +1,7 @@
 #include "core/state.hpp"
 
+#include "core/status.hpp"
+
 #include <initializer_list>
 #include <utility>
 
@@ -7,8 +9,10 @@ namespace core::state {
 
 namespace {
 
-bool allowed(std::initializer_list<std::pair<const char*, const char*>> edges,
-             const std::string& from, const std::string& to) {
+using Edge = std::pair<std::string_view, std::string_view>;
+
+bool allowed(std::initializer_list<Edge> edges, const std::string& from,
+             const std::string& to) {
     for (const auto& edge : edges) {
         if (from == edge.first && to == edge.second) return true;
     }
@@ -18,58 +22,62 @@ bool allowed(std::initializer_list<std::pair<const char*, const char*>> edges,
 } // namespace
 
 bool plan_transition(const std::string& from, const std::string& to) {
-    return allowed({{"draft", "pending_approval"},
-                    {"pending_approval", "active"},
-                    {"pending_approval", "draft"},
-                    {"active", "done"},
-                    {"active", "aborted"},
-                    {"draft", "aborted"},
-                    {"pending_approval", "aborted"},
-                    {"done", "archived"},
-                    {"archived", "active"}},
+    using namespace core::status;
+    return allowed({{kDraft, kPendingApproval},
+                    {kPendingApproval, kActive},
+                    {kPendingApproval, kDraft},
+                    {kActive, kDone},
+                    {kActive, kAborted},
+                    {kDraft, kAborted},
+                    {kPendingApproval, kAborted},
+                    {kDone, kArchived},
+                    {kArchived, kActive}},
                    from, to);
 }
 
 bool line_transition(const std::string& from, const std::string& to) {
-    return allowed({{"draft", "active"},
-                    {"active", "done"},
-                    {"active", "blocked"},
-                    {"blocked", "active"},
-                    {"draft", "abandoned"},
-                    {"active", "abandoned"},
-                    {"blocked", "abandoned"}},
+    using namespace core::status;
+    return allowed({{kDraft, kActive},
+                    {kActive, kDone},
+                    {kActive, kBlocked},
+                    {kBlocked, kActive},
+                    {kDraft, kAbandoned},
+                    {kActive, kAbandoned},
+                    {kBlocked, kAbandoned}},
                    from, to);
 }
 
 bool task_transition(const std::string& from, const std::string& to) {
-    return allowed({{"todo", "in_progress"},
-                    {"in_progress", "done"},
-                    {"in_progress", "pending_review"},
-                    {"in_progress", "paused"},
-                    {"in_progress", "blocked"},
-                    {"in_progress", "failed"},
-                    {"pending_review", "done"},
-                    {"pending_review", "in_progress"},
-                    {"paused", "in_progress"},
-                    {"blocked", "in_progress"},
-                    {"failed", "in_progress"},
-                    {"done", "archived"},
-                    {"archived", "todo"}},
+    using namespace core::status;
+    return allowed({{kTodo, kInProgress},
+                    {kInProgress, kDone},
+                    {kInProgress, kPendingReview},
+                    {kInProgress, kPaused},
+                    {kInProgress, kBlocked},
+                    {kInProgress, kFailed},
+                    {kPendingReview, kDone},
+                    {kPendingReview, kInProgress},
+                    {kPaused, kInProgress},
+                    {kBlocked, kInProgress},
+                    {kFailed, kInProgress},
+                    {kDone, kArchived},
+                    {kArchived, kTodo}},
                    from, to);
 }
 
 bool step_transition(const std::string& from, const std::string& to) {
-    return allowed({{"todo", "in_progress"},
-                    {"todo", "skipped"},
-                    {"in_progress", "done"},
-                    {"in_progress", "pending_review"},
-                    {"in_progress", "blocked"},
-                    {"in_progress", "failed"},
-                    {"in_progress", "skipped"},
-                    {"pending_review", "done"},
-                    {"pending_review", "in_progress"},
-                    {"blocked", "in_progress"},
-                    {"failed", "in_progress"}},
+    using namespace core::status;
+    return allowed({{kTodo, kInProgress},
+                    {kTodo, kSkipped},
+                    {kInProgress, kDone},
+                    {kInProgress, kPendingReview},
+                    {kInProgress, kBlocked},
+                    {kInProgress, kFailed},
+                    {kInProgress, kSkipped},
+                    {kPendingReview, kDone},
+                    {kPendingReview, kInProgress},
+                    {kBlocked, kInProgress},
+                    {kFailed, kInProgress}},
                    from, to);
 }
 

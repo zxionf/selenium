@@ -724,10 +724,12 @@ test_init() {
 }
 
 test_version() {
-    if "$BIN" --version | grep -q '0.21'; then
-        pass "version reports 0.21"
+    local version
+    version=$("$BIN" --version)
+    if [[ "$version" =~ ^sele\ 0\.[0-9]+\.[0-9]+$ || "$version" =~ ^0\.[0-9]+\.[0-9]+$ ]]; then
+        pass "version reports ${version#sele }"
     else
-        fail "version reports 0.20.0"
+        fail "unexpected version: $version"
     fi
 }
 

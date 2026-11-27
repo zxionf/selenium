@@ -2,6 +2,7 @@
 
 #include "cli/commands.hpp"
 #include "cli/refs.hpp"
+#include "cli/spec.hpp"
 #include "core/entity.hpp"
 #include "core/fs.hpp"
 #include "core/id.hpp"
@@ -212,94 +213,81 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto switch_args = std::make_shared<SwitchArgs>();
-    auto* switch_cmd = line->add_subcommand("switch", "Set the current line context");
-    add_global_opts(switch_cmd, global);
-    switch_cmd->add_option("id", switch_args->id, "Line id")->required();
-    switch_cmd->add_option("--plan", switch_args->plan, "Plan id (inferred when unique)");
-    switch_cmd->callback([&global, &exit_code, switch_args]() {
-        const auto ctx = make_context(global);
-        std::string plan = switch_args->plan;
-        std::string id = switch_args->id;
-        if (!plan.empty() && id.rfind(plan + ".", 0) == 0) {
-            id = id.substr(plan.size() + 1);
-        }
-        if (plan.empty()) {
-            const auto dot = id.find('.');
-            if (dot != std::string::npos) {
-                const auto candidate_plan = id.substr(0, dot);
-                const auto candidate_line = id.substr(dot + 1);
-                if (core::fsys::exists(
-                        core::store::line_path(ctx->paths, candidate_plan, candidate_line))) {
-                    plan = candidate_plan;
-                    id = candidate_line;
+    auto* switch_cmd = cli::add_command(
+        *line, global, exit_code, "switch", "Set the current line context",
+        [switch_args](Context& ctx) {
+            int code = 0;
+            std::string plan = switch_args->plan;
+            std::string id = switch_args->id;
+            if (!plan.empty() && id.rfind(plan + ".", 0) == 0) {
+                id = id.substr(plan.size() + 1);
+            }
+            if (plan.empty()) {
+                const auto dot = id.find('.');
+                if (dot != std::string::npos) {
+                    const auto candidate_plan = id.substr(0, dot);
+                    const auto candidate_line = id.substr(dot + 1);
+                    if (core::fsys::exists(
+                            core::store::line_path(ctx.paths, candidate_plan, candidate_line))) {
+                        plan = candidate_plan;
+                        id = candidate_line;
+                    }
                 }
             }
-        }
-        try {
-            for (const auto& item : core::store::load_lines(ctx->paths)) {
+            for (const auto& item : core::store::load_lines(ctx.paths)) {
                 if (item.id != id) continue;
                 if (plan.empty()) plan = item.plan;
             }
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        if (plan.empty()) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Line not found: " + switch_args->id);
-            return;
-        }
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, plan, id, item)) return;
-        nlohmann::json context = nlohmann::json::object();
-        if (core::fsys::exists(ctx->paths.context)) {
-            try {
-                context = nlohmann::json::parse(core::fsys::read_file(ctx->paths.context));
-            } catch (...) {
-                context = nlohmann::json::object();
+            if (plan.empty()) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Line not found: " + switch_args->id);
+                return code;
             }
-        }
-        context["plan"] = plan;
-        context["line"] = item.id;
-        try {
-            core::fsys::write_atomic(ctx->paths.context, context.dump(2) + "\n");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Switched to " + plan + "." + item.id,
-                {{"plan", plan}, {"line", item.id}},
-                {"sele task list"});
-    });
+            core::model::Line item;
+            if (!load_line(ctx, code, plan, id, item)) return code;
+            nlohmann::json context = nlohmann::json::object();
+            if (core::fsys::exists(ctx.paths.context)) {
+                try {
+                    context = nlohmann::json::parse(core::fsys::read_file(ctx.paths.context));
+                } catch (...) {
+                    context = nlohmann::json::object();
+                }
+            }
+            context["plan"] = plan;
+            context["line"] = item.id;
+            core::fsys::write_atomic(ctx.paths.context, context.dump(2) + "\n");
+            succeed(ctx, "Switched to " + plan + "." + item.id,
+                    {{"plan", plan}, {"line", item.id}},
+                    {"sele task list"});
+            return 0;
+        });
+    switch_cmd->add_option("id", switch_args->id, "Line id")->required();
+    switch_cmd->add_option("--plan", switch_args->plan, "Plan id (inferred when unique)");
 
     auto status_args = std::make_shared<StatusArgs>();
-    auto* status_cmd = line->add_subcommand("status", "Show a line and its tasks");
-    add_global_opts(status_cmd, global);
-    status_cmd->add_option("id", status_args->id, "Line id")->required();
-    status_cmd->add_option("--plan", status_args->plan, "Plan id (defaults to context)");
-    status_cmd->callback([&global, &exit_code, status_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line item;
-        if (!load_line(*ctx, exit_code, status_args->plan, status_args->id, item)) return;
-        nlohmann::json tasks = nlohmann::json::array();
-        try {
-            for (const auto& task : core::store::load_tasks(ctx->paths)) {
+    auto* status_cmd = cli::add_command(
+        *line, global, exit_code, "status", "Show a line and its tasks",
+        [status_args](Context& ctx) {
+            int code = 0;
+            core::model::Line item;
+            if (!load_line(ctx, code, status_args->plan, status_args->id, item)) return code;
+            nlohmann::json tasks = nlohmann::json::array();
+            for (const auto& task : core::store::load_tasks(ctx.paths)) {
                 if (task.plan != item.plan || task.line != item.id) continue;
                 tasks.push_back({{"id", task.id},
                                  {"uid", task.uid},
                                  {"status", task.status},
                                  {"steps", task.steps.size()}});
             }
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        ctx->out.print_both("Line " + item.plan + "." + item.id + " [" + item.status + "]",
-                            {{"line", item.id},
-                             {"plan", item.plan},
-                             {"status", item.status},
-                             {"acceptance", item.acceptance.size()},
-                             {"tasks", tasks}});
-    });
+            ctx.out.print_both("Line " + item.plan + "." + item.id + " [" + item.status + "]",
+                               {{"line", item.id},
+                                {"plan", item.plan},
+                                {"status", item.status},
+                                {"acceptance", item.acceptance.size()},
+                                {"tasks", tasks}});
+            return 0;
+        });
+    status_cmd->add_option("id", status_args->id, "Line id")->required();
+    status_cmd->add_option("--plan", status_args->plan, "Plan id (defaults to context)");
 
     auto done_args = std::make_shared<DoneArgs>();
     auto* done_cmd = line->add_subcommand("done", "Mark an active line done");
@@ -424,15 +412,11 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto list_args = std::make_shared<ListArgs>();
-    auto* list_cmd = line->add_subcommand("list", "List lines");
-    add_global_opts(list_cmd, global);
-    list_cmd->add_option("--plan", list_args->plan, "Filter by plan");
-    list_cmd->add_option("--status", list_args->status, "Filter by status");
-    list_cmd->callback([&global, &exit_code, list_args]() {
-        const auto ctx = make_context(global);
-        try {
+    auto* list_cmd = cli::add_command(
+        *line, global, exit_code, "list", "List lines",
+        [list_args](Context& ctx) {
             nlohmann::json items = nlohmann::json::array();
-            for (const auto& item : core::store::load_lines(ctx->paths)) {
+            for (const auto& item : core::store::load_lines(ctx.paths)) {
                 if (!list_args->plan.empty() && item.plan != list_args->plan) continue;
                 if (!list_args->status.empty() && item.status != list_args->status) continue;
                 items.push_back({{"plan", item.plan},
@@ -452,11 +436,11 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                      << item["id"].get<std::string>() << "  "
                      << item["goal"].get<std::string>();
             }
-            ctx->out.print_both(text.str(), {{"command", "line.list"}, {"items", items}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            ctx.out.print_both(text.str(), {{"command", "line.list"}, {"items", items}});
+            return 0;
+        });
+    list_cmd->add_option("--plan", list_args->plan, "Filter by plan");
+    list_cmd->add_option("--status", list_args->status, "Filter by status");
 
     auto verify_args = std::make_shared<VerifyArgs>();
     auto* verify_cmd = line->add_subcommand("verify", "Verify a line acceptance point");
@@ -600,15 +584,12 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto check_args = std::make_shared<CheckArgs>();
-    auto* check_cmd = line->add_subcommand("check", "Check line dependency cycles");
-    add_global_opts(check_cmd, global);
-    check_cmd->add_option("id", check_args->id, "Line id");
-    check_cmd->add_option("--plan", check_args->plan, "Plan id");
-    check_cmd->callback([&global, &exit_code, check_args]() {
-        const auto ctx = make_context(global);
-        try {
+    auto* check_cmd = cli::add_command(
+        *line, global, exit_code, "check", "Check line dependency cycles",
+        [check_args](Context& ctx) {
+            int code = 0;
             std::map<std::string, std::vector<std::string>> graph;
-            for (const auto& item : core::store::load_lines(ctx->paths)) {
+            for (const auto& item : core::store::load_lines(ctx.paths)) {
                 if (!check_args->plan.empty() && item.plan != check_args->plan) continue;
                 if (!check_args->id.empty() && item.id != check_args->id) continue;
                 auto& edges = graph[item.id];
@@ -629,13 +610,13 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
             if (!bad.empty()) {
                 std::string names;
                 for (const auto& name : bad) names += (names.empty() ? "" : ",") + name;
-                fail(*ctx, exit_code, exit_codes::LINT_FAILED, "Dependency cycle: " + names);
-                return;
+                fail(ctx, code, exit_codes::LINT_FAILED, "Dependency cycle: " + names);
+                return code;
             }
-            succeed(*ctx, "Line check passed",
+            succeed(ctx, "Line check passed",
                     {{"command", "line.check"}, {"ok", true}, {"lines", graph.size()}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            return 0;
+        });
+    check_cmd->add_option("id", check_args->id, "Line id");
+    check_cmd->add_option("--plan", check_args->plan, "Plan id");
 }

@@ -6,6 +6,7 @@
 #include "core/fs.hpp"
 #include "core/id.hpp"
 #include "core/state.hpp"
+#include "core/status.hpp"
 #include "core/store.hpp"
 #include "util/color.hpp"
 
@@ -137,7 +138,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         }
         core::model::Plan plan;
         if (!load_plan(*ctx, exit_code, new_args->plan, plan)) return;
-        if (plan.status != "active") {
+        if (plan.status != core::status::kActive) {
             fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                  "Plan " + plan.id + " is " + plan.status + ", expected active");
             return;
@@ -152,7 +153,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         result.id = new_args->id;
         result.plan = plan.id;
         result.goal = new_args->goal;
-        result.status = "active";
+        result.status = core::status::kActive;
         result.created_at = core::model::now_utc();
         result.modules = new_args->modules;
         int index = 0;
@@ -309,11 +310,11 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Line item;
         if (!load_line(*ctx, exit_code, done_args->plan, done_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, "done")) return;
+        if (!transition_line(*ctx, exit_code, item, core::status::kDone)) return;
         try {
             for (const auto& task : core::store::load_tasks(ctx->paths)) {
                 if (task.plan != item.plan || task.line != item.id) continue;
-                if (task.status != "done" && task.status != "archived") {
+                if (task.status != core::status::kDone && task.status != core::status::kArchived) {
                     fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
                          "Task " + task.id + " is still " + task.status);
                     return;
@@ -330,7 +331,7 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                 return;
             }
         }
-        item.status = "done";
+        item.status = core::status::kDone;
         try {
             core::store::save_line(ctx->paths, item);
             append_event(ctx->paths, "human", "line.done", line_entity(item), "active",
@@ -354,8 +355,8 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Line item;
         if (!load_line(*ctx, exit_code, block_args->plan, block_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, "blocked")) return;
-        item.status = "blocked";
+        if (!transition_line(*ctx, exit_code, item, core::status::kBlocked)) return;
+        item.status = core::status::kBlocked;
         try {
             core::store::save_line(ctx->paths, item);
             append_event(ctx->paths, "human", "line.block", line_entity(item), "active",
@@ -403,8 +404,8 @@ void register_line_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         const auto ctx = make_context(global);
         core::model::Line item;
         if (!load_line(*ctx, exit_code, abandon_args->plan, abandon_args->id, item)) return;
-        if (!transition_line(*ctx, exit_code, item, "abandoned")) return;
-        item.status = "abandoned";
+        if (!transition_line(*ctx, exit_code, item, core::status::kAbandoned)) return;
+        item.status = core::status::kAbandoned;
         try {
             core::store::save_line(ctx->paths, item);
             append_event(ctx->paths, "human", "line.abandon", line_entity(item), "active",

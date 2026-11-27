@@ -1,6 +1,5 @@
 #include "cli/common.hpp"
 
-#include "cli/commands.hpp"
 #include "util/color.hpp"
 
 #include <sele_version.hpp>

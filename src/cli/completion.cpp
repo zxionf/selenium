@@ -1,6 +1,5 @@
 #include "cli/common.hpp"
 
-#include "cli/commands.hpp"
 
 #include <CLI/CLI.hpp>
 #include <nlohmann/json.hpp>

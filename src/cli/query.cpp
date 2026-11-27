@@ -1,6 +1,5 @@
 #include "cli/common.hpp"
 
-#include "cli/commands.hpp"
 #include "cli/spec.hpp"
 #include "core/entity.hpp"
 #include "core/event.hpp"

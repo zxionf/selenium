@@ -1,4 +1,3 @@
-#include "cli/commands.hpp"
 #include "cli/common.hpp"
 #include "cli/error.hpp"
 #include "util/color.hpp"

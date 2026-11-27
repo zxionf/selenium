@@ -108,94 +108,86 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     log_cmd->add_option("--limit", log_args->limit, "Number of commits")->default_val(20);
 
     auto commit_args = std::make_shared<CommitArgs>();
-    auto* commit_cmd = git->add_subcommand("commit", "Commit through sele");
-    add_global_opts(commit_cmd, global);
-    commit_cmd->add_option("--task", commit_args->task, "Task id")->required();
-    commit_cmd->add_option("--step", commit_args->step, "Step id")->required();
-    commit_cmd->add_option("--message", commit_args->message, "Commit message")->required();
-    commit_cmd->add_option("--files", commit_args->files, "Files to add (repeatable)")
-        ->delimiter(',');
-    commit_cmd->add_option("--plan", commit_args->plan, "Plan id");
-    commit_cmd->add_option("--line", commit_args->line, "Line id");
-    commit_cmd->callback([&global, &exit_code, commit_args]() {
-        const auto ctx = make_context(global);
-        if (ctx->drift == 2 || ctx->drift == 3) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR,
-                 "Git drift " + ctx->drift_message + "; resolve before committing");
-            return;
-        }
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, commit_args->task, commit_args->plan, commit_args->line,
-                       task)) {
-            return;
-        }
-        if (task.status != core::status::kInProgress) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Task " + task.id + " is " + task.status + ", expected in_progress");
-            return;
-        }
-        auto* step = find_step(task, commit_args->step);
-        if (step == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + commit_args->step);
-            return;
-        }
-        if (step->status != core::status::kInProgress) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Step " + step->id + " is " + step->status + ", expected in_progress");
-            return;
-        }
+    auto* commit_cmd = cli::add_command(
+        *git, global, exit_code, "commit", "Commit through sele",
+        [commit_args](Context& ctx) {
+            int code = 0;
+            if (ctx.drift == 2 || ctx.drift == 3) {
+                fail(ctx, code, exit_codes::ENV_ERROR,
+                     "Git drift " + ctx.drift_message + "; resolve before committing");
+                return code;
+            }
+            core::model::Task task;
+            if (!load_task(ctx, code, commit_args->task, commit_args->plan, commit_args->line,
+                           task)) {
+                return code;
+            }
+            if (task.status != core::status::kInProgress) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Task " + task.id + " is " + task.status + ", expected in_progress");
+                return code;
+            }
+            auto* step = find_step(task, commit_args->step);
+            if (step == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Step not found: " + commit_args->step);
+                return code;
+            }
+            if (step->status != core::status::kInProgress) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Step " + step->id + " is " + step->status + ", expected in_progress");
+                return code;
+            }
 
-        const auto config = core::config::load(ctx->paths);
-        std::string message = commit_args->message;
-        if (config.message_convention == "sele") {
-            message = "sele(" + task.id + "/" + step->id + "): " + message;
-        }
-        if (config.module_scope != "off" && !commit_args->files.empty()) {
-            std::vector<std::string> outside;
-            for (const auto& file : commit_args->files) {
-                bool inside = false;
-                for (const auto& module : task.modules) {
-                    if (file.find(module) != std::string::npos) {
-                        inside = true;
-                        break;
+            const auto config = core::config::load(ctx.paths);
+            std::string message = commit_args->message;
+            if (config.message_convention == "sele") {
+                message = "sele(" + task.id + "/" + step->id + "): " + message;
+            }
+            if (config.module_scope != "off" && !commit_args->files.empty()) {
+                std::vector<std::string> outside;
+                for (const auto& file : commit_args->files) {
+                    bool inside = false;
+                    for (const auto& module : task.modules) {
+                        if (file.find(module) != std::string::npos) {
+                            inside = true;
+                            break;
+                        }
                     }
+                    if (!inside) outside.push_back(file);
                 }
-                if (!inside) outside.push_back(file);
-            }
-            if (!outside.empty()) {
-                std::string joined;
-                for (const auto& file : outside) joined += (joined.empty() ? "" : ",") + file;
-                if (config.module_scope == "block") {
-                    fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                         "Files outside task modules: " + joined);
-                    return;
+                if (!outside.empty()) {
+                    std::string joined;
+                    for (const auto& file : outside) joined += (joined.empty() ? "" : ",") + file;
+                    if (config.module_scope == "block") {
+                        fail(ctx, code, exit_codes::STATE_CONFLICT,
+                             "Files outside task modules: " + joined);
+                        return code;
+                    }
+                    ctx.out.print_text(util::color::warn("Warning:") +
+                                       " files outside task modules: " + joined);
                 }
-                ctx->out.print_text(util::color::warn("Warning:") +
-                                    " files outside task modules: " + joined);
             }
-        }
 
-        std::vector<std::string> add{"add"};
-        if (commit_args->files.empty()) {
-            add.push_back("-A");
-        } else {
-            for (const auto& file : commit_args->files) add.push_back(file);
-        }
-        const auto add_result = core::git::run(ctx->paths.root, add);
-        if (add_result.code != 0) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, "git add failed: " + add_result.output);
-            return;
-        }
-        const auto commit_result =
-            core::git::run(ctx->paths.root, {"commit", "-m", message});
-        if (commit_result.code != 0) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR,
-                 "git commit failed: " + commit_result.output);
-            return;
-        }
+            std::vector<std::string> add{"add"};
+            if (commit_args->files.empty()) {
+                add.push_back("-A");
+            } else {
+                for (const auto& file : commit_args->files) add.push_back(file);
+            }
+            const auto add_result = core::git::run(ctx.paths.root, add);
+            if (add_result.code != 0) {
+                fail(ctx, code, exit_codes::ENV_ERROR, "git add failed: " + add_result.output);
+                return code;
+            }
+            const auto commit_result = core::git::run(ctx.paths.root, {"commit", "-m", message});
+            if (commit_result.code != 0) {
+                fail(ctx, code, exit_codes::ENV_ERROR,
+                     "git commit failed: " + commit_result.output);
+                return code;
+            }
 
-        try {
-            const std::string commit = core::git::head(ctx->paths);
+            const std::string commit = core::git::head(ctx.paths);
             core::model::Event event;
             event.ts = core::model::now_utc();
             event.actor = "agent";
@@ -207,95 +199,106 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                             {"step", step->id}};
             event.after = commit;
             event.reason = message;
-            core::event::append(ctx->paths, event);
-            ctx->out.print_both("Committed " + commit,
-                                {{"commit", commit},
-                                 {"task", task.id},
-                                 {"step", step->id}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            core::event::append(ctx.paths, event);
+            ctx.out.print_both("Committed " + commit,
+                               {{"commit", commit}, {"task", task.id}, {"step", step->id}});
+            return 0;
+        });
+    commit_cmd->add_option("--task", commit_args->task, "Task id")->required();
+    commit_cmd->add_option("--step", commit_args->step, "Step id")->required();
+    commit_cmd->add_option("--message", commit_args->message, "Commit message")->required();
+    commit_cmd->add_option("--files", commit_args->files, "Files to add (repeatable)")
+        ->delimiter(',');
+    commit_cmd->add_option("--plan", commit_args->plan, "Plan id");
+    commit_cmd->add_option("--line", commit_args->line, "Line id");
 
     auto stash_args = std::make_shared<StashArgs>();
-    auto* stash_cmd = git->add_subcommand("stash", "Stash changes for a task");
-    add_global_opts(stash_cmd, global);
+    auto stash_cmd_ptr = std::make_shared<CLI::App*>(nullptr);
+    auto* stash_cmd = cli::add_command(
+        *git, global, exit_code, "stash", "Stash changes for a task",
+        [stash_args, stash_cmd_ptr](Context& ctx) {
+            if (*stash_cmd_ptr != nullptr && (*stash_cmd_ptr)->got_subcommand("pop")) return 0;
+            int code = 0;
+            if (stash_args->task.empty()) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Pass --task");
+                return code;
+            }
+            core::model::Task task;
+            if (!load_task(ctx, code, stash_args->task, stash_args->plan, stash_args->line,
+                           task)) {
+                return code;
+            }
+            std::string message = "sele:" + task.id;
+            if (!stash_args->message.empty()) message += " " + stash_args->message;
+            const auto result = core::git::run(
+                ctx.paths.root, {"stash", "push", "-m", message, "--", ".", ":(exclude).sele"});
+            if (result.code != 0) {
+                fail(ctx, code, exit_codes::ENV_ERROR, "git stash failed: " + result.output);
+                return code;
+            }
+            ctx.out.print_both("Stashed for " + task.id,
+                               {{"task", task.id}, {"message", message}});
+            return 0;
+        });
+    *stash_cmd_ptr = stash_cmd;
     stash_cmd->add_option("--task", stash_args->task, "Task id");
     stash_cmd->add_option("--plan", stash_args->plan, "Plan id");
     stash_cmd->add_option("--line", stash_args->line, "Line id");
     stash_cmd->add_option("--message", stash_args->message, "Stash message");
-    stash_cmd->callback([&global, &exit_code, stash_args, stash_cmd]() {
-        if (stash_cmd->got_subcommand("pop")) return;
-        const auto ctx = make_context(global);
-        if (stash_args->task.empty()) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Pass --task");
-            return;
-        }
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, stash_args->task, stash_args->plan, stash_args->line,
-                       task)) {
-            return;
-        }
-        std::string message = "sele:" + task.id;
-        if (!stash_args->message.empty()) message += " " + stash_args->message;
-        const auto result = core::git::run(
-            ctx->paths.root, {"stash", "push", "-m", message, "--", ".", ":(exclude).sele"});
-        if (result.code != 0) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, "git stash failed: " + result.output);
-            return;
-        }
-        ctx->out.print_both("Stashed for " + task.id,
-                            {{"task", task.id}, {"message", message}});
-    });
 
-    auto* stash_pop_cmd = stash_cmd->add_subcommand("pop", "Pop the latest stash");
-    add_global_opts(stash_pop_cmd, global);
-    stash_pop_cmd->callback([&global, &exit_code]() {
-        const auto ctx = make_context(global);
-        const auto result = core::git::run(ctx->paths.root, {"stash", "pop"});
-        if (result.code != 0) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, "git stash pop failed: " + result.output);
-            return;
-        }
-        ctx->out.print_both("Popped stash", {{"command", "git.stash.pop"}});
-    });
+    auto* stash_pop_cmd = cli::add_command(
+        *stash_cmd, global, exit_code, "pop", "Pop the latest stash",
+        [](Context& ctx) {
+            int code = 0;
+            const auto result = core::git::run(ctx.paths.root, {"stash", "pop"});
+            if (result.code != 0) {
+                fail(ctx, code, exit_codes::ENV_ERROR,
+                     "git stash pop failed: " + result.output);
+                return code;
+            }
+            ctx.out.print_both("Popped stash", {{"command", "git.stash.pop"}});
+            return 0;
+        });
+    (void)stash_pop_cmd;
 
     auto* branch_cmd = git->add_subcommand("branch", "Branch operations");
     add_global_opts(branch_cmd, global);
     auto create_branch_args = std::make_shared<BranchArgs>();
-    auto* create_branch_cmd = branch_cmd->add_subcommand("create", "Create a branch");
-    add_global_opts(create_branch_cmd, global);
+    auto* create_branch_cmd = cli::add_command(
+        *branch_cmd, global, exit_code, "create", "Create a branch",
+        [create_branch_args](Context& ctx) {
+            int code = 0;
+            if (!core::id::valid_name(create_branch_args->name)) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Invalid branch name: " + create_branch_args->name);
+                return code;
+            }
+            const auto result = core::git::run(ctx.paths.root, {"branch", create_branch_args->name});
+            if (result.code != 0) {
+                fail(ctx, code, exit_codes::ENV_ERROR, "git branch failed: " + result.output);
+                return code;
+            }
+            ctx.out.print_both("Created branch " + create_branch_args->name,
+                               {{"branch", create_branch_args->name}});
+            return 0;
+        });
     create_branch_cmd->add_option("name", create_branch_args->name, "Branch name")->required();
-    create_branch_cmd->callback([&global, &exit_code, create_branch_args]() {
-        const auto ctx = make_context(global);
-        if (!core::id::valid_name(create_branch_args->name)) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Invalid branch name: " + create_branch_args->name);
-            return;
-        }
-        const auto result = core::git::run(ctx->paths.root, {"branch", create_branch_args->name});
-        if (result.code != 0) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, "git branch failed: " + result.output);
-            return;
-        }
-        ctx->out.print_both("Created branch " + create_branch_args->name,
-                            {{"branch", create_branch_args->name}});
-    });
 
     auto switch_branch_args = std::make_shared<BranchArgs>();
-    auto* switch_branch_cmd = branch_cmd->add_subcommand("switch", "Switch branches");
-    add_global_opts(switch_branch_cmd, global);
+    auto* switch_branch_cmd = cli::add_command(
+        *branch_cmd, global, exit_code, "switch", "Switch branches",
+        [switch_branch_args](Context& ctx) {
+            int code = 0;
+            const auto result = core::git::run(ctx.paths.root, {"switch", switch_branch_args->name});
+            if (result.code != 0) {
+                fail(ctx, code, exit_codes::ENV_ERROR, "git switch failed: " + result.output);
+                return code;
+            }
+            ctx.out.print_both("Switched to " + switch_branch_args->name,
+                               {{"branch", switch_branch_args->name}});
+            return 0;
+        });
     switch_branch_cmd->add_option("name", switch_branch_args->name, "Branch name")->required();
-    switch_branch_cmd->callback([&global, &exit_code, switch_branch_args]() {
-        const auto ctx = make_context(global);
-        const auto result = core::git::run(ctx->paths.root, {"switch", switch_branch_args->name});
-        if (result.code != 0) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, "git switch failed: " + result.output);
-            return;
-        }
-        ctx->out.print_both("Switched to " + switch_branch_args->name,
-                            {{"branch", switch_branch_args->name}});
-    });
 
     auto* health_cmd = cli::add_command(
         *git, global, exit_code, "health", "Show git health", [](Context& ctx) {
@@ -313,35 +316,31 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     (void)health_cmd;
 
     auto reconcile_args = std::make_shared<ReconcileArgs>();
-    auto* reconcile_cmd = git->add_subcommand("reconcile", "Accept the current git HEAD");
-    add_global_opts(reconcile_cmd, global);
-    reconcile_cmd->add_option("--sync-to", reconcile_args->sync_to, "Accept this HEAD");
-    reconcile_cmd->callback([&global, &exit_code, reconcile_args]() {
-        const auto ctx = make_context(global);
-        if (reconcile_args->sync_to.empty()) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Pass --sync-to <commit>");
-            return;
-        }
-        const auto sha = reconcile_args->sync_to;
-        if (core::git::run(ctx->paths.root, {"cat-file", "-e", sha + "^{commit}"}).code != 0) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Unknown commit: " + sha);
-            return;
-        }
-        try {
+    auto* reconcile_cmd = cli::add_command(
+        *git, global, exit_code, "reconcile", "Accept the current git HEAD",
+        [reconcile_args](Context& ctx) {
+            int code = 0;
+            if (reconcile_args->sync_to.empty()) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Pass --sync-to <commit>");
+                return code;
+            }
+            const auto sha = reconcile_args->sync_to;
+            if (core::git::run(ctx.paths.root, {"cat-file", "-e", sha + "^{commit}"}).code != 0) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Unknown commit: " + sha);
+                return code;
+            }
             core::fsys::write_atomic(
-                ctx->paths.cache / "git-fingerprint.json",
-                nlohmann::json({{"head", sha}, {"branch", core::git::branch(ctx->paths)}})
+                ctx.paths.cache / "git-fingerprint.json",
+                nlohmann::json({{"head", sha}, {"branch", core::git::branch(ctx.paths)}})
                         .dump(2) +
                     "\n");
-            append_event(ctx->paths, "human", "git.reconcile", {{"type", "git"}},
-                         ctx->drift_message.empty() ? nlohmann::json(nullptr)
-                                                    : nlohmann::json(ctx->drift_message),
+            append_event(ctx.paths, "human", "git.reconcile", {{"type", "git"}},
+                         ctx.drift_message.empty() ? nlohmann::json(nullptr)
+                                                   : nlohmann::json(ctx.drift_message),
                          sha, "sync-to");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        ctx->out.print_both("Accepted HEAD " + sha,
-                            {{"command", "git.reconcile"}, {"head", sha}});
-    });
+            ctx.out.print_both("Accepted HEAD " + sha,
+                               {{"command", "git.reconcile"}, {"head", sha}});
+            return 0;
+        });
+    reconcile_cmd->add_option("--sync-to", reconcile_args->sync_to, "Accept this HEAD");
 }

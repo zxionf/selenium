@@ -2,6 +2,7 @@
 
 #include "cli/commands.hpp"
 #include "cli/refs.hpp"
+#include "cli/spec.hpp"
 #include "core/config.hpp"
 #include "core/entity.hpp"
 #include "core/status.hpp"
@@ -61,53 +62,50 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     add_global_opts(git, global);
 
     auto short_flag = std::make_shared<bool>(false);
-    auto* status_cmd = git->add_subcommand("status", "Run git status");
-    add_global_opts(status_cmd, global);
+    auto* status_cmd = cli::add_command(
+        *git, global, exit_code, "status", "Run git status",
+        [short_flag](Context& ctx) {
+            std::vector<std::string> args{"status"};
+            if (*short_flag) args.push_back("--short");
+            const auto result = core::git::run(ctx.paths.root, args);
+            ctx.out.print_both(result.output,
+                               {{"command", "git.status"},
+                                {"ok", result.code == 0},
+                                {"output", result.output}});
+            return result.code == 0 ? 0 : exit_codes::ENV_ERROR;
+        });
     status_cmd->add_flag("--short", *short_flag, "Short format");
-    status_cmd->callback([&global, &exit_code, short_flag]() {
-        const auto ctx = make_context(global);
-        std::vector<std::string> args{"status"};
-        if (*short_flag) args.push_back("--short");
-        const auto result = core::git::run(ctx->paths.root, args);
-        ctx->out.print_both(result.output,
-                            {{"command", "git.status"},
-                             {"ok", result.code == 0},
-                             {"output", result.output}});
-        if (result.code != 0) exit_code = exit_codes::ENV_ERROR;
-    });
 
     auto diff_args = std::make_shared<DiffArgs>();
-    auto* diff_cmd = git->add_subcommand("diff", "Run git diff");
-    add_global_opts(diff_cmd, global);
+    auto* diff_cmd = cli::add_command(
+        *git, global, exit_code, "diff", "Run git diff",
+        [diff_args](Context& ctx) {
+            std::vector<std::string> args{"diff"};
+            if (diff_args->stat) args.push_back("--stat");
+            const auto result = core::git::run(ctx.paths.root, args);
+            ctx.out.print_both(result.output,
+                               {{"command", "git.diff"},
+                                {"ok", result.code == 0},
+                                {"output", result.output}});
+            return result.code == 0 ? 0 : exit_codes::ENV_ERROR;
+        });
     diff_cmd->add_option("--task", diff_args->task, "Task id (label only)");
     diff_cmd->add_flag("--stat", diff_args->stat, "Show diff stat");
-    diff_cmd->callback([&global, &exit_code, diff_args]() {
-        const auto ctx = make_context(global);
-        std::vector<std::string> args{"diff"};
-        if (diff_args->stat) args.push_back("--stat");
-        const auto result = core::git::run(ctx->paths.root, args);
-        ctx->out.print_both(result.output,
-                            {{"command", "git.diff"},
-                             {"ok", result.code == 0},
-                             {"output", result.output}});
-        if (result.code != 0) exit_code = exit_codes::ENV_ERROR;
-    });
 
     auto log_args = std::make_shared<LogArgs>();
-    auto* log_cmd = git->add_subcommand("log", "Run git log");
-    add_global_opts(log_cmd, global);
+    auto* log_cmd = cli::add_command(
+        *git, global, exit_code, "log", "Run git log",
+        [log_args](Context& ctx) {
+            const auto result = core::git::run(
+                ctx.paths.root,
+                {"log", "-n", std::to_string(log_args->limit), "--oneline"});
+            ctx.out.print_both(result.output,
+                               {{"command", "git.log"},
+                                {"ok", result.code == 0},
+                                {"output", result.output}});
+            return result.code == 0 ? 0 : exit_codes::ENV_ERROR;
+        });
     log_cmd->add_option("--limit", log_args->limit, "Number of commits")->default_val(20);
-    log_cmd->callback([&global, &exit_code, log_args]() {
-        const auto ctx = make_context(global);
-        const auto result =
-            core::git::run(ctx->paths.root, {"log", "-n", std::to_string(log_args->limit),
-                                             "--oneline"});
-        ctx->out.print_both(result.output,
-                            {{"command", "git.log"},
-                             {"ok", result.code == 0},
-                             {"output", result.output}});
-        if (result.code != 0) exit_code = exit_codes::ENV_ERROR;
-    });
 
     auto commit_args = std::make_shared<CommitArgs>();
     auto* commit_cmd = git->add_subcommand("commit", "Commit through sele");
@@ -299,21 +297,20 @@ void register_git_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                             {{"branch", switch_branch_args->name}});
     });
 
-    auto* health_cmd = git->add_subcommand("health", "Show git health");
-    add_global_opts(health_cmd, global);
-    health_cmd->callback([&global, &exit_code]() {
-        const auto ctx = make_context(global);
-        (void)exit_code;
-        nlohmann::json git = {{"head", core::git::head(ctx->paths)},
-                              {"branch", core::git::branch(ctx->paths)}};
-        const auto status = core::git::run(ctx->paths.root, {"status", "--porcelain"});
-        git["dirty"] = !status.output.empty();
-        ctx->out.print_both(
-            "Git " + git["branch"].get<std::string>() + " " +
-                git["head"].get<std::string>() +
-                (git["dirty"].get<bool>() ? " (dirty)" : " (clean)"),
-            {{"command", "git.health"}, {"git", git}});
-    });
+    auto* health_cmd = cli::add_command(
+        *git, global, exit_code, "health", "Show git health", [](Context& ctx) {
+            nlohmann::json git = {{"head", core::git::head(ctx.paths)},
+                                  {"branch", core::git::branch(ctx.paths)}};
+            const auto status = core::git::run(ctx.paths.root, {"status", "--porcelain"});
+            git["dirty"] = !status.output.empty();
+            ctx.out.print_both(
+                "Git " + git["branch"].get<std::string>() + " " +
+                    git["head"].get<std::string>() +
+                    (git["dirty"].get<bool>() ? " (dirty)" : " (clean)"),
+                {{"command", "git.health"}, {"git", git}});
+            return 0;
+        });
+    (void)health_cmd;
 
     auto reconcile_args = std::make_shared<ReconcileArgs>();
     auto* reconcile_cmd = git->add_subcommand("reconcile", "Accept the current git HEAD");

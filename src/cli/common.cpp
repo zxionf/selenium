@@ -49,8 +49,7 @@ std::shared_ptr<Context> make_context(const GlobalOptions& options) {
     try {
         core::store::check_compatible(ctx->paths);
     } catch (const std::exception& error) {
-        ctx->out.error(error.what());
-        std::exit(exit_codes::ENV_ERROR);
+        throw cli::SeleError(exit_codes::ENV_ERROR, error.what());
     }
     const auto config = core::config::load(ctx->paths);
     const std::string mode = options.color.empty() ? config.color : options.color;

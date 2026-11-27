@@ -3,8 +3,8 @@
 > 依据：`docs/review/sele-v1-261127-143014-63926e68.md`（基线 `main@63926e68`，0.21.4）
 > 性质：计划文档。**不写入 `.sele/`**；如需按此执行，由人创建 plan/line/task。
 > 勾选表示已完成，并在行尾补 `→ commit`。优先级 P0（正确性）> P1（结构）> P2（体验/工程）。
-> 当前进度（0.22.41）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M2-3/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M2-4 已迁移 77 个命令；M2-6 完成；e2e 83/83（本地 jq）；M4-5 完成；M5-1/M5-2/M5-3/M5-4 部分完成；M5-5 完成。
-> 版本序列：0.22.0…0.22.24 见上；0.22.25 = 1ac19cd；0.22.26 = 55aecba；0.22.27 = a2a4efa；0.22.28 = b32fb2d；0.22.29 = d1022ff；0.22.30 = 389823e；0.22.31 = fbc90be；0.22.32 = a82e972；0.22.33 = e9a0c9d；0.22.41 = 本次提交。
+> 当前进度（0.22.42）：M0/M1/M2/M3/M4 全部完成；M5-1/2/3/5/6 完成，M5-4 部分完成（`test_proj/` 去留待定）；命令层 77 个全部走 `add_command`；e2e 83/83；CI 矩阵已加入。
+> 版本序列：0.22.0…0.22.24 见上；0.22.25 = 1ac19cd；0.22.26 = 55aecba；0.22.27 = a2a4efa；0.22.28 = b32fb2d；0.22.29 = d1022ff；0.22.30 = 389823e；0.22.31 = fbc90be；0.22.32 = a82e972；0.22.33 = e9a0c9d；0.22.42 = 本次提交。
 
 ## 0. 目标
 
@@ -166,7 +166,7 @@
 
 - [x] **M5-1 版本单一源**（P1，S）→ 版本只在 `CMakeLists.txt` 定义，现为 **0.22.32**；README/AGENTS 已同步；`docs/sele-0.21.3*.md` 保留为行为基线文档。
 - [x] **M5-2 文档重构**（P1，S）→ README 命令表与快捷方式已补全；`docs/README.md` 收录 `todo.md`/`review/`；0.21.3 文档哈希未重命名，保留为基线。
-- [ ] **M5-3 测试整理**（P1，S）→ `sele_color` ctest；`sele_v2_tests.sh` 版本断言改为正则；本地下载 `jq` 后 e2e **83/83 通过**；剩：CI 自动装 `jq` 与双平台验证。
+- [x] **M5-3 测试整理**（P1，S）→ `sele_color` ctest；e2e 83/83；新增 `.github/workflows/ci.yml`（Linux/Windows 矩阵，自动安装 jq，跑 ctest + e2e）。
 - [ ] **M5-4 清理**（P2，S）→ `.tmp` 已删除；`build*/` 已 ignore；`commands.hpp` 已删除（声明并入 `common.hpp`）；剩 `test_proj/` 去留。
 - [x] **M5-5 发布检查单**（P2，S）→ `docs/release-checklist.md` 已建立，涵盖版本源、ctest、e2e、tag 与兼容性检查；`CHANGELOG.md` 记录 0.22.x。
 - [x] **M5-6 shell completion**（P2，M）→ `sele completion bash|zsh|fish` 基于 CLI11 子命令树生成脚本；text 直接输出脚本，JSON 输出 `{"command":"completion","shell","script"}`；README 已补命令。
@@ -296,4 +296,5 @@
 | 2026-11-27 | M5-4 部分 | 删除冗余 `cli/commands.hpp`，声明统一在 `common.hpp`；e2e 83/83 | 提交为 0.22.36 |
 | 2026-11-27 | M2-5 完成 | `util::view` 覆盖 plan/line/task/step list；step list 逐条列出并标记当前步骤；e2e 83/83 | 提交为 0.22.40 |
 | 2026-11-27 | M2-4/M2-7 完成 | `task.cpp` 171 行、`step.cpp` 164 行；子命令拆到独立文件，e2e 83/83 | 提交为 0.22.41 |
+| 2026-11-27 | M5-3 完成 | 新增 GitHub Actions Linux/Windows 矩阵，自动装 jq 并跑 ctest + e2e | 提交为 0.22.42 |
 | 2026-11-27 | M5-3 部分 | `sele_v2_tests.sh` 头注释去 0.20.0，标注 jq 依赖 | 未提交 |

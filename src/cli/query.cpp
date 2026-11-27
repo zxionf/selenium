@@ -1,6 +1,7 @@
 #include "cli/common.hpp"
 
 #include "cli/commands.hpp"
+#include "cli/spec.hpp"
 #include "core/entity.hpp"
 #include "core/event.hpp"
 #include "core/config.hpp"
@@ -438,54 +439,43 @@ void register_query_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         }
     });
 
-    auto* compact_cmd = log_cmd->add_subcommand("compact", "Move the event log to archive/");
-    add_global_opts(compact_cmd, global);
-    compact_cmd->callback([&global, &exit_code]() {
-        const auto ctx = make_context(global);
-        try {
-            const auto content = core::fsys::read_file(ctx->paths.log);
-            const auto target =
-                ctx->paths.archive / ("log-" + compact_stamp() + ".jsonl");
-            core::fsys::ensure_dir(ctx->paths.archive);
+    cli::add_command(
+        *log_cmd, global, exit_code, "compact", "Move the event log to archive/",
+        [](Context& ctx) {
+            const auto content = core::fsys::read_file(ctx.paths.log);
+            const auto target = ctx.paths.archive / ("log-" + compact_stamp() + ".jsonl");
+            core::fsys::ensure_dir(ctx.paths.archive);
             core::fsys::write_atomic(target, content);
-            core::fsys::write_atomic(ctx->paths.log, "");
-            append_event(ctx->paths, "human", "log.compact", {{"type", "log"}}, nullptr,
+            core::fsys::write_atomic(ctx.paths.log, "");
+            append_event(ctx.paths, "human", "log.compact", {{"type", "log"}}, nullptr,
                          target.filename().string(), "compact log");
-            ctx->out.print_both("Compacted log to " + target.string(),
-                                {{"command", "log.compact"},
-                                 {"archive", target.string()}});
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-        }
-    });
+            ctx.out.print_both("Compacted log to " + target.string(),
+                               {{"command", "log.compact"}, {"archive", target.string()}});
+            return 0;
+        });
 
     auto decision_args = std::make_shared<DecisionArgs>();
     auto* decision_cmd = app.add_subcommand("decision", "Record decisions");
     add_global_opts(decision_cmd, global);
-    auto* record_cmd = decision_cmd->add_subcommand("record", "Record a decision event");
-    add_global_opts(record_cmd, global);
+    auto* record_cmd = cli::add_command(
+        *decision_cmd, global, exit_code, "record", "Record a decision event",
+        [decision_args](Context& ctx) {
+            nlohmann::json entity = {{"type", "decision"}};
+            if (!decision_args->plan.empty()) entity["plan"] = decision_args->plan;
+            if (!decision_args->line.empty()) entity["line"] = decision_args->line;
+            if (!decision_args->task.empty()) entity["task"] = decision_args->task;
+            if (!decision_args->step.empty()) entity["step"] = decision_args->step;
+            append_event(ctx.paths, "human", "decision", entity, nullptr, nullptr,
+                         decision_args->content);
+            ctx.out.print_both("Recorded decision",
+                               {{"command", "decision.record"}, {"entity", entity}});
+            return 0;
+        });
     record_cmd->add_option("content", decision_args->content, "Decision content")->required();
     record_cmd->add_option("--plan", decision_args->plan, "Plan id");
     record_cmd->add_option("--line", decision_args->line, "Line id");
     record_cmd->add_option("--task", decision_args->task, "Task id");
     record_cmd->add_option("--step", decision_args->step, "Step id");
-    record_cmd->callback([&global, &exit_code, decision_args]() {
-        const auto ctx = make_context(global);
-        nlohmann::json entity = {{"type", "decision"}};
-        if (!decision_args->plan.empty()) entity["plan"] = decision_args->plan;
-        if (!decision_args->line.empty()) entity["line"] = decision_args->line;
-        if (!decision_args->task.empty()) entity["task"] = decision_args->task;
-        if (!decision_args->step.empty()) entity["step"] = decision_args->step;
-        try {
-            append_event(ctx->paths, "human", "decision", entity, nullptr, nullptr,
-                         decision_args->content);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        ctx->out.print_both("Recorded decision",
-                            {{"command", "decision.record"}, {"entity", entity}});
-    });
 
     auto check_args = std::make_shared<CheckArgs>();
     auto* check_cmd = app.add_subcommand("check", "Check .sele consistency");

@@ -4,8 +4,8 @@
 
 它只做三件事：**记录意图、记录进度、留下证据**。所有状态存放在工具私有目录 `.sele/`（类比 `.git/`），只能通过 `sele` 命令读写。
 
-> 当前版本 **0.22.2**。**只支持当前 `.sele` 结构**：结构不匹配会直接拒绝（退出码 4），不提供迁移。
-> 0.22.2 实现说明见 [`docs/todo.md`](docs/todo.md)；`docs/sele-0.21.3*.md` 仍是行为基线文档。
+> 当前版本 **0.22.3**。**只支持当前 `.sele` 结构**：结构不匹配会直接拒绝（退出码 4），不提供迁移。
+> 0.22.3 实现说明见 [`docs/todo.md`](docs/todo.md)；`docs/sele-0.21.3*.md` 仍是行为基线文档。
 
 ## 特性
 
@@ -107,7 +107,7 @@ sele task done
 ```
 
 完整参数见 `sele <命令> --help`；实现说明见 [`docs/sele-0.21.3.md`](docs/sele-0.21.3.md)。
-0.22.2 的行为变化（颜色、上下文默认、`--next`、并发保护）见 [`docs/todo.md`](docs/todo.md)。
+0.22.3 的行为变化（颜色、上下文默认、`--next`、并发保护）见 [`docs/todo.md`](docs/todo.md)。
 
 ## 文档
 
@@ -116,7 +116,7 @@ sele task done
 | [`docs/sele-f.md`](docs/sele-f.md) | 接口契约：命令、字段、状态、目录 |
 | [`docs/sele-f-d.md`](docs/sele-f-d.md) | 概念模型：为什么这样设计、边界 |
 | [`docs/sele-0.21.3.md`](docs/sele-0.21.3.md) | 0.21.3 实现基线、状态机、范围裁剪 |
-| [`docs/todo.md`](docs/todo.md) | 0.22.0 改进计划与实施进度 |
+| [`docs/todo.md`](docs/todo.md) | 0.22.x 改进计划与实施进度 |
 | [`docs/review/`](docs/review/) | 结构/可维护性/可扩展性评估 |
 | [`docs/README.md`](docs/README.md) | 文档索引 |
 
@@ -125,12 +125,12 @@ sele task done
 ```bash
 cmake -B build -S .
 cmake --build build
-bash tests/sele_v2_tests.sh build/build/sele
-ctest --test-dir build --output-on-failure
+bash tests/sele_v2_tests.sh build/build/sele   # 端到端（JSON 断言需要 jq）
+ctest --test-dir build --output-on-failure      # core_tests + sele_color
 ```
 
-- 源码：`src/cli/`（子命令）、`src/core/`（实体、存储、事件、状态机）、`src/util/`（输出与退出码）。
-- 测试：`tests/sele_v2_tests.sh`（端到端，临时目录 + JSON 断言）。
+- 源码：`src/cli/`（子命令与 refs）、`src/core/`（实体、存储、事件、状态机）、`src/util/`（输出、颜色、宽度）。
+- 测试：`tests/core_tests.cpp`（core 单测）、`tests/color_tests.sh`（颜色契约）、`tests/sele_v2_tests.sh`（端到端）。
 - 构建开启 `-Wall -Wextra -Wpedantic -Werror`，警告即错误。
 
 本仓库用于探索人类与 AI agent 协作开发的范式，并尝试实现有助于此目的的 CLI 工具。

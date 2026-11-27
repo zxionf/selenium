@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sele 0.20.0 end-to-end tests.
+# sele end-to-end tests (JSON assertions require jq).
 # Usage: bash tests/sele_v2_tests.sh [path-to-sele]
 set -uo pipefail
 

@@ -28,6 +28,7 @@ void Output::print_both(const std::string& text, const nlohmann::json& json) {
 void Output::success(const std::string& text, const nlohmann::json& json,
                      const std::vector<std::string>& next) {
     if (format_ == Format::TEXT) {
+        if (quiet_) return;
         std::cout << color::success(text) << '\n';
         if (!next.empty()) {
             std::cout << color::info("Next:") << '\n';

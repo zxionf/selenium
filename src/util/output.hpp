@@ -22,10 +22,14 @@ public:
     void error(const std::string& message, const std::string& suggestion = "",
                const std::vector<std::string>& next = {});
 
+    // Suppresses success text (JSON is still emitted for scripts).
+    void set_quiet(bool quiet) { quiet_ = quiet; }
+
     Format get_format() const { return format_; }
 
 private:
     Format format_;
+    bool quiet_{false};
 };
 
 } // namespace util

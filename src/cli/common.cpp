@@ -31,6 +31,7 @@ void add_global_opts(CLI::App* app, GlobalOptions& options) {
     app->add_option("--color", options.color, "Color: auto|always|never")
         ->check(CLI::IsMember({"auto", "always", "never"}));
     app->add_flag("--no-hints", options.no_hints, "Do not print next-step hints");
+    app->add_flag("--quiet", options.quiet, "Suppress success messages (errors still print)");
 }
 
 std::shared_ptr<Context> make_context(const GlobalOptions& options) {
@@ -38,7 +39,8 @@ std::shared_ptr<Context> make_context(const GlobalOptions& options) {
     ctx->paths = core::store::make_paths(options.root);
     ctx->out = util::Output(options.output == "json" ? util::Output::Format::JSON
                                                      : util::Output::Format::TEXT);
-    ctx->hints = !options.no_hints;
+    ctx->hints = !options.no_hints && std::getenv("SELE_NO_HINTS") == nullptr;
+    ctx->out.set_quiet(options.quiet);
     // Probe the terminal before the first error so compatibility failures can
     // still be styled; the configured mode is applied after loading config.
     util::color::init(util::color::Mode::AUTO);

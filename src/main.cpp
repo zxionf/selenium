@@ -4,6 +4,12 @@
 #include <CLI/CLI.hpp>
 #include <sele_version.hpp>
 
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+
 int main(int argc, char** argv) {
     CLI::App app{"sele — constraint-first agent task ledger"};
     app.set_version_flag("--version", SELE_VERSION_STRING);
@@ -25,6 +31,32 @@ int main(int argc, char** argv) {
     register_agent_cmd(app, global, exit_code);
     register_completion_cmd(app, global, exit_code);
 
+    auto help_target = std::make_shared<std::string>();
+    auto* help_cmd = app.add_subcommand("help", "Show help for a command");
+    help_cmd->add_option("command", *help_target, "Command path, e.g. task or \"task add\"");
+    help_cmd->callback([&app, help_target]() {
+        const CLI::App* target = &app;
+        std::istringstream stream(*help_target);
+        std::string part;
+        while (std::getline(stream, part, ' ')) {
+            if (part.empty()) continue;
+            const CLI::App* next = nullptr;
+            for (const auto* sub : target->get_subcommands(
+                     [](const CLI::App*) { return true; })) {
+                if (sub->get_name() == part) {
+                    next = sub;
+                    break;
+                }
+            }
+            if (next == nullptr) {
+                std::cerr << "Unknown command: " << part << '\n';
+                std::exit(1);
+            }
+            target = next;
+        }
+        std::cout << target->help() << '\n';
+    });
+
     app.require_subcommand(1);
     app.footer(R"(
 Workflow:
@@ -43,7 +75,7 @@ Examples:
   sele completion bash > ~/.sele-completion.bash
 
 Exit codes: 0 ok | 1 usage | 2 state conflict | 3 check failed | 4 environment
-Environment: NO_COLOR, CLICOLOR_FORCE
+Environment: NO_COLOR, CLICOLOR_FORCE, SELE_NO_HINTS
 Flags: --output text|json  --color auto|always|never  --no-hints
 )");
     try {

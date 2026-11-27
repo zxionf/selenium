@@ -38,6 +38,22 @@ expect_no_esc() {
     if [[ "$out" == *"$ESC"* ]]; then fail "$name"; else pass "$name"; fi
 }
 
+expect_empty() {
+    local name=$1
+    shift
+    local out
+    out=$("$@" 2>&1 || true)
+    if [[ -z "$out" ]]; then pass "$name"; else fail "$name"; fi
+}
+
+expect_no_hint() {
+    local name=$1
+    shift
+    local out
+    out=$("$@" 2>&1 || true)
+    if [[ "$out" == *"Next:"* ]]; then fail "$name"; else pass "$name"; fi
+}
+
 expect_esc "error text --color always" \
     "$BIN" task status T9 --root "$ROOT" --color always
 expect_no_esc "error text --color never" \
@@ -53,6 +69,10 @@ expect_no_esc "success text --color never" \
     "$BIN" plan new color-b --root "$ROOT" --goal g --acceptance a --lines l --color never
 expect_no_esc "success json --color always" \
     "$BIN" plan new color-c --root "$ROOT" --goal g --acceptance a --lines l --color always --output json
+expect_empty "success text --quiet" \
+    "$BIN" plan new color-d --root "$ROOT" --goal g --acceptance a --lines l --quiet
+expect_no_hint "success text SELE_NO_HINTS" \
+    env SELE_NO_HINTS=1 "$BIN" plan new color-e --root "$ROOT" --goal g --acceptance a --lines l
 
 echo
 echo "Passed: $PASS  Failed: $FAIL"

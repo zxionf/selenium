@@ -17,6 +17,7 @@ struct GlobalOptions {
     // Empty means "use .sele/config.json"; CLI11 fills it only when passed.
     std::string color;
     bool no_hints{false};
+    bool quiet{false};
 };
 
 void add_global_opts(CLI::App* app, GlobalOptions& options);

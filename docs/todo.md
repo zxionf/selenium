@@ -3,8 +3,8 @@
 > 依据：`docs/review/sele-v1-261127-143014-63926e68.md`（基线 `main@63926e68`，0.21.4）
 > 性质：计划文档。**不写入 `.sele/`**；如需按此执行，由人创建 plan/line/task。
 > 勾选表示已完成，并在行尾补 `→ commit`。优先级 P0（正确性）> P1（结构）> P2（体验/工程）。
-> 当前进度（0.22.2）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M4-5/M5-1/M5-2/M5-3/M5-4 部分完成。`core_tests` + `sele_color` 通过；e2e 因本机缺 `jq` 未全跑。
-> 版本序列：0.22.0 = 506084f；0.22.1 = 2e5aca1；0.22.2 = 本次提交。
+> 当前进度（0.22.3）：M0-1/M0-3/M1-1…M1-5/M2-1/M2-2/M3-1…M3-9/M4-1/M4-2/M4-3/M4-4/M4-6/M4-7/M5-6 完成；M4-5/M5-1/M5-2/M5-3/M5-4 部分完成。`core_tests` + `sele_color` 通过；e2e 因本机缺 `jq` 未全跑。
+> 版本序列：0.22.0 = 506084f；0.22.1 = 2e5aca1；0.22.2 = e26f809；0.22.3 = 本次提交。
 
 ## 0. 目标
 
@@ -139,9 +139,9 @@
 - [x] **M3-7 视图增强**（P1，M）→ `sele task` 显示 `done/total` 进度与 `[review]`；`sele step` 用 `*` 标记当前 step，并显示 `[review]`/`[locked]`；JSON 增加 `steps_done/steps_total/current`；CJK 宽度对齐。
   - 验收：80 列终端不折行；CJK 标题对齐。
 - [x] **M3-8 log/check/tree 可读性**（P1，S）→ `log` 输出 `时间 操作 实体ID 原因`（`plan.line.task.step` 聚合，无空斜杠）；`tree` 的 plan/line/task/step ID 着色；`check` 失败附带 `Run sele status / task list / log` 建议。树连接线与相对时间未做。
-- [x] **M3-9 help 重写**（P1，M）→ 顶层 help 增加工作流、示例、退出码、环境变量、输出开关；`plan/line/task/step` 组各加 footer 示例；`--help` 不依赖颜色。`sele help <cmd>` 别名未加（用 `sele <cmd> --help`）。
+- [x] **M3-9 help 重写**（P1，M）→ 顶层 help 增加工作流、示例、退出码、环境变量、输出开关；`plan/line/task/step` 组各加 footer 示例；`sele help [command]` 支持分组/嵌套帮助，如 `sele help "task add"`。
   - 验收：`sele --help` 能在 1 屏说明核心闭环；随机 10 个命令 help 均含示例。
-- [ ] **M3-10 输出开关**（P2，S）→ `--quiet`（仅错误/退出码）、`--verbose`（漂移、git 细节）、`--no-hints`；`SELE_NO_HINTS`。
+- [ ] **M3-10 输出开关**（P2，S）→ 已有 `--no-hints`、`--quiet`、`SELE_NO_HINTS`；`--verbose`（漂移、git 细节）未做。
 - [ ] **M3-11 `--dry-run`**（P2，S）→ 仅 `plan archive/restore`、`task move/archive`、`git commit/stash`：打印将执行的命令与影响，不落盘。
 - [ ] **M3-12 时间显示**（P2，S）→ 存储保持 UTC ISO；text 输出本地时间 + `(3m ago)`；`--utc` 关闭。
 
@@ -154,7 +154,7 @@
 - [x] **M4-3 错误输出着色**（P0，S）→ `Output::error`：`Error:` 红、`Suggestion:` 黄、`Next:` 青；JSON 分支不变。
 - [x] **M4-4 成功/警告/提示着色**（P1，S）→ 全部 plan/line/task/step 写命令已迁到 `succeed()`（绿色 + Next）；`init/version/check`、status 警告/ID、log 时间、模块警告、locate 路径已着色。
   - 已完成：`init`/`version`/`check passed` 成功色、`status` 警告与 ID、`log` 时间、模块警告；剩余：其余写命令成功消息统一。
-- [ ] **M4-5 全命令颜色审计**（P1，M）→ 写命令已全覆盖；读命令的 status/id、log 时间/op、task/step 状态均已着色；`git status/diff/log` 保持透传（由 git 自己着色）；`config/cache rebuild` 等纯数据输出可补。
+- [ ] **M4-5 全命令颜色审计**（P1，M）→ 写命令已全覆盖；读命令的 status/id、`config` 字段标签、`log` 时间/op、task/step 状态均已着色；`cache rebuild` 已走 `succeed()`；`git status/diff/log` 保持透传（由 git 自己着色）。
   - 验收：清单全勾；`--color always` 下每个命令至少有 1 处语义色（纯数据命令除外）。
 - [x] **M4-6 宽度/对齐**（P1，S）→ `util::text::visible_width`（去 ANSI + CJK 双宽实现），替换 `short_status(...).size()` 手算 padding。
   - 验收：中文标题/状态混排对齐；单测覆盖全角、emoji 退化。
@@ -163,9 +163,9 @@
 
 ## 9. M5：文档与工程收尾（2d）
 
-- [x] **M5-1 版本单一源**（P1，S）→ 版本只在 `CMakeLists.txt` 定义，现为 **0.22.2**；README/AGENTS 已同步；`docs/sele-0.21.3*.md` 保留为行为基线文档。
+- [x] **M5-1 版本单一源**（P1，S）→ 版本只在 `CMakeLists.txt` 定义，现为 **0.22.3**；README/AGENTS 已同步；`docs/sele-0.21.3*.md` 保留为行为基线文档。
 - [x] **M5-2 文档重构**（P1，S）→ README 命令表与快捷方式已补全；`docs/README.md` 收录 `todo.md`/`review/`；0.21.3 文档哈希未重命名，保留为基线。
-- [ ] **M5-3 测试整理**（P1，S）→ 已新增 `sele_color` ctest；脚本头注释与 Windows 双平台 e2e 仍待整理（本机缺 `jq`）。
+- [ ] **M5-3 测试整理**（P1，S）→ 已新增 `sele_color` ctest；`sele_v2_tests.sh` 头注释已更新；剩余：去 `jq` 依赖与 Windows 双平台 e2e（本机缺 `jq`）。
 - [ ] **M5-4 清理**（P2，S）→ `.tmp` 已删除；`build*/` 已 ignore；`commands.hpp` 合并与 `test_proj/` 去留未做。
 - [ ] **M5-5 发布检查单**（P2，S）→ build 0 警告、ctest 全绿、`sele check`、双平台手动 smoke、文档版本一致。
 - [x] **M5-6 shell completion**（P2，M）→ `sele completion bash|zsh|fish` 基于 CLI11 子命令树生成脚本；text 直接输出脚本，JSON 输出 `{"command":"completion","shell","script"}`；README 已补命令。
@@ -256,3 +256,8 @@
 | 2026-11-27 | 提交/tag 0.22.1；M3-5、M3-7 | task 进度/`[review]`、step 当前指针/`[review]`/`[locked]`、空态引导；`print_text` 去重复空行 | tag `v0.22.1` 指向 2e5aca1 |
 | 2026-11-27 | M3-9、M4-4 收口、M4-7 | 顶层/命令组 help 示例；全部写命令成功色；`sele_color` ctest 通过 | 提交为 0.22.2 |
 | 2026-11-27 | M3-8 | `log` 实体列、`tree` ID 色、`check` 建议；`core_tests` + `sele_color` 通过 | 随 0.22.2 |
+| 2026-11-27 | `sele help [command]` | 分组与嵌套帮助可用（`help task`、`help "task add"`）；ctest 2/2 | 未提交，建议 0.22.3 |
+| 2026-11-27 | M4-5 收尾 | `config` 全字段 + 着色；`cache rebuild` 成功色 + `Next`；ctest 2/2、`check` 通过 | 未提交 |
+| 2026-11-27 | M3-10 部分 | 新增 `--quiet`（抑制成功文本，错误/JSON 保留）；`sele_color` 增加 quiet 用例；ctest 2/2 | 未提交 |
+| 2026-11-27 | M3-10 部分 | 新增 `SELE_NO_HINTS`；help 环境变量行补全；`sele_color` 增加 env 用例；ctest 2/2 | 未提交 |
+| 2026-11-27 | M5-3 部分 | `sele_v2_tests.sh` 头注释去 0.20.0，标注 jq 依赖 | 未提交 |

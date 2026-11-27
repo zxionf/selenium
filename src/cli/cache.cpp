@@ -48,11 +48,12 @@ void register_cache_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
                                          ctx->paths.sele)}};
             }
             core::fsys::write_atomic(ctx->paths.cache / "index.json", index.dump(2) + "\n");
-            ctx->out.print_both("Rebuilt cache/index.json",
-                                {{"command", "cache.rebuild"},
-                                 {"plans", index["plans"].size()},
-                                 {"lines", index["lines"].size()},
-                                 {"tasks", index["tasks"].size()}});
+            succeed(*ctx, "Rebuilt cache/index.json",
+                    {{"command", "cache.rebuild"},
+                     {"plans", index["plans"].size()},
+                     {"lines", index["lines"].size()},
+                     {"tasks", index["tasks"].size()}},
+                    {"sele check"});
         } catch (const std::exception& error) {
             fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
         }

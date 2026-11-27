@@ -558,44 +558,39 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto pause_args = std::make_shared<PauseArgs>();
-    auto* pause_cmd = task->add_subcommand("pause", "Pause an in-progress task");
-    add_global_opts(pause_cmd, global);
+    auto* pause_cmd = cli::add_command(
+        *task, global, exit_code, "pause", "Pause an in-progress task",
+        [pause_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (pause_args->id.empty()) {
+                if (!load_current_task(ctx, code, item)) return code;
+            } else if (!find_task(ctx, code, pause_args->id, pause_args->plan, pause_args->line,
+                                  item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kPaused)) return code;
+            item.status = core::status::kPaused;
+            item.pause_context = {{"at", core::model::now_utc()},
+                                  {"reason", pause_args->reason},
+                                  {"current_step", item.current_step.empty()
+                                                       ? nlohmann::json(nullptr)
+                                                       : nlohmann::json(item.current_step)},
+                                  {"resume_hint", pause_args->hint},
+                                  {"git_snapshot", git_snapshot(ctx.paths)}};
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.pause", task_entity(item),
+                         core::status::kInProgress, item.status, pause_args->reason);
+            succeed(ctx, "Paused " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task resume " + item.id});
+            return 0;
+        });
     pause_cmd->add_option("id", pause_args->id,
                           "Task id (defaults to the current in-progress task)");
     pause_cmd->add_option("--plan", pause_args->plan, "Plan id");
     pause_cmd->add_option("--line", pause_args->line, "Line id");
     pause_cmd->add_option("--reason", pause_args->reason, "Pause reason")->required();
     pause_cmd->add_option("--hint", pause_args->hint, "Resume hint");
-    pause_cmd->callback([&global, &exit_code, pause_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (pause_args->id.empty()) {
-            if (!load_current_task(*ctx, exit_code, item)) return;
-        } else if (!find_task(*ctx, exit_code, pause_args->id, pause_args->plan,
-                              pause_args->line, item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kPaused)) return;
-        item.status = core::status::kPaused;
-        item.pause_context = {{"at", core::model::now_utc()},
-                              {"reason", pause_args->reason},
-                              {"current_step", item.current_step.empty()
-                                                   ? nlohmann::json(nullptr)
-                                                   : nlohmann::json(item.current_step)},
-                              {"resume_hint", pause_args->hint},
-                              {"git_snapshot", git_snapshot(ctx->paths)}};
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.pause", task_entity(item),
-                         core::status::kInProgress,
-                         item.status, pause_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Paused " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele task resume " + item.id});
-    });
 
     auto keep_args = std::make_shared<SelectArgs>();
     auto* keep_cmd = cli::add_command(
@@ -620,107 +615,96 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     keep_cmd->add_option("--line", keep_args->line, "Line id");
 
     auto resume_args = std::make_shared<SelectArgs>();
-    auto* resume_cmd = task->add_subcommand("resume", "Resume a paused task");
-    add_global_opts(resume_cmd, global);
+    auto* resume_cmd = cli::add_command(
+        *task, global, exit_code, "resume", "Resume a paused task",
+        [resume_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, resume_args->id, resume_args->plan, resume_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.resume", task_entity(item),
+                         core::status::kPaused, item.status, resume_args->reason);
+            succeed(ctx, "Resumed " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele step start " + item.id});
+            return 0;
+        });
     resume_cmd->add_option("id", resume_args->id, "Task id")->required();
     resume_cmd->add_option("--plan", resume_args->plan, "Plan id");
     resume_cmd->add_option("--line", resume_args->line, "Line id");
     resume_cmd->add_option("--reason", resume_args->reason, "Decision reason")
         ->default_val("resume task");
-    resume_cmd->callback([&global, &exit_code, resume_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, resume_args->id, resume_args->plan, resume_args->line,
-                       item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
-        item.status = core::status::kInProgress;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.resume", task_entity(item),
-                         core::status::kPaused,
-                         item.status, resume_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Resumed " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele step start " + item.id});
-    });
 
     auto done_args = std::make_shared<SelectArgs>();
-    auto* done_cmd = task->add_subcommand("done", "Finish a task");
-    add_global_opts(done_cmd, global);
+    auto* done_cmd = cli::add_command(
+        *task, global, exit_code, "done", "Finish a task",
+        [done_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (done_args->id.empty()) {
+                if (!load_current_task(ctx, code, item)) return code;
+            } else if (!find_task(ctx, code, done_args->id, done_args->plan, done_args->line,
+                                  item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kDone)) return code;
+            for (const auto& step : item.steps) {
+                if (step.status != core::status::kDone &&
+                    step.status != core::status::kSkipped) {
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
+                         "Step " + step.id + " is " + step.status);
+                    return code;
+                }
+            }
+            const bool ready = acceptance_ok(item);
+            item.status = ready ? core::status::kDone : core::status::kPendingReview;
+            if (ready) item.finished_at = core::model::now_utc();
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "agent", "task.done", task_entity(item),
+                         core::status::kInProgress, item.status,
+                         ready ? "task done" : "waiting for human review");
+            succeed(ctx, ready ? "Finished " + item.id : "Submitted " + item.id + " for review",
+                    {{"task", item.id}, {"status", item.status}},
+                    ready ? std::vector<std::string>{"sele next",
+                                                     "sele task status " + item.id}
+                          : std::vector<std::string>{"sele task verify " + item.id + " A1",
+                                                     "sele task status " + item.id});
+            return 0;
+        });
     done_cmd->add_option("id", done_args->id,
                          "Task id (defaults to the current in-progress task)");
     done_cmd->add_option("--plan", done_args->plan, "Plan id");
     done_cmd->add_option("--line", done_args->line, "Line id");
-    done_cmd->callback([&global, &exit_code, done_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (done_args->id.empty()) {
-            if (!load_current_task(*ctx, exit_code, item)) return;
-        } else if (!find_task(*ctx, exit_code, done_args->id, done_args->plan, done_args->line,
-                              item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kDone)) return;
-        for (const auto& step : item.steps) {
-            if (step.status != core::status::kDone && step.status != core::status::kSkipped) {
-                fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                     "Step " + step.id + " is " + step.status);
-                return;
-            }
-        }
-        const bool ready = acceptance_ok(item);
-        item.status = ready ? core::status::kDone : core::status::kPendingReview;
-        if (ready) item.finished_at = core::model::now_utc();
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "agent", "task.done", task_entity(item),
-                         core::status::kInProgress,
-                         item.status, ready ? "task done" : "waiting for human review");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, ready ? "Finished " + item.id : "Submitted " + item.id + " for review",
-                {{"task", item.id}, {"status", item.status}},
-                ready ? std::vector<std::string>{"sele next", "sele task status " + item.id}
-                      : std::vector<std::string>{"sele task verify " + item.id + " A1",
-                                                 "sele task status " + item.id});
-    });
 
     auto approve_args = std::make_shared<SelectArgs>();
-    auto* approve_cmd = task->add_subcommand("approve", "Approve a pending task");
-    add_global_opts(approve_cmd, global);
+    auto* approve_cmd = cli::add_command(
+        *task, global, exit_code, "approve", "Approve a pending task",
+        [approve_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, approve_args->id, approve_args->plan, approve_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kDone)) return code;
+            item.status = core::status::kDone;
+            item.finished_at = core::model::now_utc();
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.approve", task_entity(item),
+                         core::status::kPendingReview, item.status, approve_args->reason);
+            succeed(ctx, "Approved " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele next"});
+            return 0;
+        });
     approve_cmd->add_option("id", approve_args->id, "Task id")->required();
     approve_cmd->add_option("--plan", approve_args->plan, "Plan id");
     approve_cmd->add_option("--line", approve_args->line, "Line id");
     approve_cmd->add_option("--reason", approve_args->reason, "Decision reason")
         ->default_val("approved");
-    approve_cmd->callback([&global, &exit_code, approve_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, approve_args->id, approve_args->plan, approve_args->line,
-                       item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kDone)) return;
-        item.status = core::status::kDone;
-        item.finished_at = core::model::now_utc();
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.approve", task_entity(item),
-                         core::status::kPendingReview, item.status, approve_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Approved " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele next"});
-    });
 
     auto fail_args = std::make_shared<FailArgs>();
     auto* fail_cmd = cli::add_command(
@@ -817,46 +801,42 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         ->default_val("unblock");
 
     auto verify_args = std::make_shared<VerifyArgs>();
-    auto* verify_cmd = task->add_subcommand("verify", "Verify a task acceptance point");
-    add_global_opts(verify_cmd, global);
+    auto* verify_cmd = cli::add_command(
+        *task, global, exit_code, "verify", "Verify a task acceptance point",
+        [verify_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, verify_args->id, verify_args->plan, verify_args->line,
+                           item)) {
+                return code;
+            }
+            bool found = false;
+            for (auto& acceptance : item.acceptance) {
+                if (acceptance.id != verify_args->acceptance) continue;
+                acceptance.status = "pass";
+                acceptance.verified_by = verify_args->by;
+                acceptance.verified_at = core::model::now_utc();
+                found = true;
+                break;
+            }
+            if (!found) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Acceptance not found: " + verify_args->acceptance);
+                return code;
+            }
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, verify_args->by, "task.verify", task_entity(item),
+                         "unverified", "pass", verify_args->acceptance);
+            succeed(ctx, "Verified " + verify_args->acceptance + " on " + item.id,
+                    {{"task", item.id}, {"acceptance", verify_args->acceptance}},
+                    {"sele task done " + item.id});
+            return 0;
+        });
     verify_cmd->add_option("id", verify_args->id, "Task id")->required();
     verify_cmd->add_option("acceptance", verify_args->acceptance, "Acceptance id")->required();
     verify_cmd->add_option("--plan", verify_args->plan, "Plan id");
     verify_cmd->add_option("--line", verify_args->line, "Line id");
     verify_cmd->add_option("--by", verify_args->by, "Verifier identity")->default_val("human");
-    verify_cmd->callback([&global, &exit_code, verify_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, verify_args->id, verify_args->plan, verify_args->line,
-                       item)) {
-            return;
-        }
-        bool found = false;
-        for (auto& acceptance : item.acceptance) {
-            if (acceptance.id != verify_args->acceptance) continue;
-            acceptance.status = "pass";
-            acceptance.verified_by = verify_args->by;
-            acceptance.verified_at = core::model::now_utc();
-            found = true;
-            break;
-        }
-        if (!found) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Acceptance not found: " + verify_args->acceptance);
-            return;
-        }
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, verify_args->by, "task.verify", task_entity(item),
-                         "unverified", "pass", verify_args->acceptance);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Verified " + verify_args->acceptance + " on " + item.id,
-                {{"task", item.id}, {"acceptance", verify_args->acceptance}},
-                {"sele task done " + item.id});
-    });
 
     auto locate_args = std::make_shared<LocateArgs>();
     auto* locate_cmd = cli::add_command(
@@ -883,32 +863,28 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     locate_cmd->add_option("--line", locate_args->line, "Line id");
 
     auto reject_args = std::make_shared<FailArgs>();
-    auto* reject_cmd = task->add_subcommand("reject", "Reject a pending task");
-    add_global_opts(reject_cmd, global);
+    auto* reject_cmd = cli::add_command(
+        *task, global, exit_code, "reject", "Reject a pending task",
+        [reject_args](Context& ctx) {
+            int code = 0;
+            core::model::Task item;
+            if (!find_task(ctx, code, reject_args->id, reject_args->plan, reject_args->line,
+                           item)) {
+                return code;
+            }
+            if (!transition_task(ctx, code, item, core::status::kInProgress)) return code;
+            item.status = core::status::kInProgress;
+            core::store::save_task(ctx.paths, item);
+            append_event(ctx.paths, "human", "task.reject", task_entity(item),
+                         core::status::kPendingReview, item.status, reject_args->reason);
+            succeed(ctx, "Rejected " + item.id, {{"task", item.id}, {"status", item.status}},
+                    {"sele task start " + item.id});
+            return 0;
+        });
     reject_cmd->add_option("id", reject_args->id, "Task id")->required();
     reject_cmd->add_option("--plan", reject_args->plan, "Plan id");
     reject_cmd->add_option("--line", reject_args->line, "Line id");
     reject_cmd->add_option("--reason", reject_args->reason, "Reject reason")->required();
-    reject_cmd->callback([&global, &exit_code, reject_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task item;
-        if (!find_task(*ctx, exit_code, reject_args->id, reject_args->plan, reject_args->line,
-                       item)) {
-            return;
-        }
-        if (!transition_task(*ctx, exit_code, item, core::status::kInProgress)) return;
-        item.status = core::status::kInProgress;
-        try {
-            core::store::save_task(ctx->paths, item);
-            append_event(ctx->paths, "human", "task.reject", task_entity(item),
-                         core::status::kPendingReview, item.status, reject_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Rejected " + item.id, {{"task", item.id}, {"status", item.status}},
-                {"sele task start " + item.id});
-    });
 
     auto update_args = std::make_shared<UpdateTaskArgs>();
     auto* update_cmd = cli::add_command(

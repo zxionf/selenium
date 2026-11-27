@@ -226,8 +226,48 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto add_args = std::make_shared<AddArgs>();
-    auto* add_cmd = step->add_subcommand("add", "Add a step to a task");
-    add_global_opts(add_cmd, global);
+    auto* add_cmd = cli::add_command(
+        *step, global, exit_code, "add", "Add a step to a task",
+        [add_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, add_args->task, add_args->plan, add_args->line, task)) {
+                return code;
+            }
+            core::model::Step item;
+            item.id = next_step_id(task);
+            item.title = add_args->title;
+            item.status = core::status::kTodo;
+            item.requires_review = add_args->requires_review;
+
+            if (!add_args->after.empty()) {
+                auto position = task.steps.begin();
+                bool found = false;
+                for (; position != task.steps.end(); ++position) {
+                    if (position->id == add_args->after) {
+                        found = true;
+                        ++position;
+                        break;
+                    }
+                }
+                if (!found) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR,
+                         "Step not found: " + add_args->after);
+                    return code;
+                }
+                task.steps.insert(position, item);
+            } else {
+                task.steps.push_back(item);
+            }
+
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "agent", "step.add", step_entity(task, item), nullptr,
+                         item.status, "create step");
+            succeed(ctx, "Added " + item.id + " to " + task.id,
+                    {{"task", task.id}, {"step", item.id}, {"status", item.status}},
+                    {"sele step start " + task.id + " " + item.id});
+            return 0;
+        });
     add_cmd->add_option("task", add_args->task, "Task id")->required();
     add_cmd->add_option("title", add_args->title, "Step title")->required();
     add_cmd->add_option("--after", add_args->after, "Insert after this step id");
@@ -235,116 +275,68 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     add_cmd->add_option("--line", add_args->line, "Line id");
     add_cmd->add_flag("--requires-review", add_args->requires_review,
                       "Requires human review");
-    add_cmd->callback([&global, &exit_code, add_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, add_args->task, add_args->plan, add_args->line, task)) {
-            return;
-        }
-        core::model::Step item;
-        item.id = next_step_id(task);
-        item.title = add_args->title;
-        item.status = core::status::kTodo;
-        item.requires_review = add_args->requires_review;
-
-        if (!add_args->after.empty()) {
-            auto position = task.steps.begin();
-            bool found = false;
-            for (; position != task.steps.end(); ++position) {
-                if (position->id == add_args->after) {
-                    found = true;
-                    ++position;
-                    break;
-                }
-            }
-            if (!found) {
-                fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                     "Step not found: " + add_args->after);
-                return;
-            }
-            task.steps.insert(position, item);
-        } else {
-            task.steps.push_back(item);
-        }
-
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "agent", "step.add", step_entity(task, item), nullptr,
-                         item.status, "create step");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Added " + item.id + " to " + task.id,
-                {{"task", task.id}, {"step", item.id}, {"status", item.status}},
-                {"sele step start " + task.id + " " + item.id});
-    });
 
     auto start_args = std::make_shared<StepArgs>();
-    auto* start_cmd = step->add_subcommand("start", "Start a step");
-    add_global_opts(start_cmd, global);
+    auto* start_cmd = cli::add_command(
+        *step, global, exit_code, "start", "Start a step",
+        [start_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task_or_current(ctx, code, start_args->task, start_args->plan,
+                                      start_args->line, task)) {
+                return code;
+            }
+            if (task.status != core::status::kInProgress) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Task " + task.id + " is " + task.status + ", expected in_progress");
+                return code;
+            }
+            core::model::Step* item = nullptr;
+            if (start_args->step.empty()) {
+                item = first_step_with_status(task, core::status::kTodo);
+                if (item == nullptr) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR,
+                         "Task " + task.id + " has no todo step",
+                         "Add one with: sele step add " + task.id + " \"<title>\"");
+                    return code;
+                }
+            } else {
+                item = find_step(task, start_args->step);
+            }
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Step not found: " + start_args->step);
+                return code;
+            }
+            if (item->locked) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Step " + item->id + " is locked: " + item->lock_reason);
+                return code;
+            }
+            if (!transition_step(ctx, code, *item, core::status::kInProgress)) return code;
+            for (const auto& other : task.steps) {
+                if (other.id != item->id && other.status == core::status::kInProgress) {
+                    fail(ctx, code, exit_codes::STATE_CONFLICT,
+                         "Step " + other.id + " is already in_progress (I2)");
+                    return code;
+                }
+            }
+            item->status = core::status::kInProgress;
+            task.current_step = item->id;
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "agent", "step.start", step_entity(task, *item),
+                         core::status::kTodo, item->status, "start step");
+            succeed(ctx, "Started " + item->id + " in " + task.id,
+                    {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                    {"sele step done " + task.id + " " + item->id});
+            return 0;
+        });
     start_cmd->add_option("task", start_args->task,
                           "Task id (defaults to the current in-progress task)");
     start_cmd->add_option("step", start_args->step,
                           "Step id (defaults to the first todo step)");
     start_cmd->add_option("--plan", start_args->plan, "Plan id");
     start_cmd->add_option("--line", start_args->line, "Line id");
-    start_cmd->callback([&global, &exit_code, start_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task_or_current(*ctx, exit_code, start_args->task, start_args->plan,
-                                  start_args->line, task)) {
-            return;
-        }
-        if (task.status != core::status::kInProgress) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Task " + task.id + " is " + task.status + ", expected in_progress");
-            return;
-        }
-        core::model::Step* item = nullptr;
-        if (start_args->step.empty()) {
-            item = first_step_with_status(task, core::status::kTodo);
-            if (item == nullptr) {
-                fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                     "Task " + task.id + " has no todo step",
-                     "Add one with: sele step add " + task.id + " \"<title>\"");
-                return;
-            }
-        } else {
-            item = find_step(task, start_args->step);
-        }
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + start_args->step);
-            return;
-        }
-        if (item->locked) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Step " + item->id + " is locked: " + item->lock_reason);
-            return;
-        }
-        if (!transition_step(*ctx, exit_code, *item, core::status::kInProgress)) return;
-        for (const auto& other : task.steps) {
-            if (other.id != item->id && other.status == core::status::kInProgress) {
-                fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                     "Step " + other.id + " is already in_progress (I2)");
-                return;
-            }
-        }
-        item->status = core::status::kInProgress;
-        task.current_step = item->id;
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "agent", "step.start", step_entity(task, *item),
-                         core::status::kTodo,
-                         item->status, "start step");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Started " + item->id + " in " + task.id,
-                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
-                {"sele step done " + task.id + " " + item->id});
-    });
 
     auto done_args = std::make_shared<DoneArgs>();
     auto* done_cmd = step->add_subcommand("done", "Finish a step");

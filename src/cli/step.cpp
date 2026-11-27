@@ -499,192 +499,171 @@ void register_step_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto lock_args = std::make_shared<SkipArgs>();
-    auto* lock_cmd = step->add_subcommand("lock", "Lock a step");
-    add_global_opts(lock_cmd, global);
+    auto* lock_cmd = cli::add_command(
+        *step, global, exit_code, "lock", "Lock a step",
+        [lock_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, lock_args->task, lock_args->plan, lock_args->line, task)) {
+                return code;
+            }
+            auto* item = find_step(task, lock_args->step);
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR, "Step not found: " + lock_args->step);
+                return code;
+            }
+            item->locked = true;
+            item->lock_reason = lock_args->reason;
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "human", "step.lock", step_entity(task, *item), nullptr,
+                         "locked", lock_args->reason);
+            succeed(ctx, "Locked " + item->id + " in " + task.id,
+                    {{"task", task.id}, {"step", item->id}, {"locked", true}},
+                    {"sele step list " + task.id});
+            return 0;
+        });
     lock_cmd->add_option("task", lock_args->task, "Task id")->required();
     lock_cmd->add_option("step", lock_args->step, "Step id")->required();
     lock_cmd->add_option("--plan", lock_args->plan, "Plan id");
     lock_cmd->add_option("--line", lock_args->line, "Line id");
     lock_cmd->add_option("--reason", lock_args->reason, "Lock reason")->required();
-    lock_cmd->callback([&global, &exit_code, lock_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, lock_args->task, lock_args->plan, lock_args->line,
-                       task)) {
-            return;
-        }
-        auto* item = find_step(task, lock_args->step);
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Step not found: " + lock_args->step);
-            return;
-        }
-        item->locked = true;
-        item->lock_reason = lock_args->reason;
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "human", "step.lock", step_entity(task, *item), nullptr,
-                         "locked", lock_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Locked " + item->id + " in " + task.id,
-                {{"task", task.id}, {"step", item->id}, {"locked", true}},
-                {"sele step list " + task.id});
-    });
 
     auto unlock_args = std::make_shared<StepArgs>();
-    auto* unlock_cmd = step->add_subcommand("unlock", "Unlock a step");
-    add_global_opts(unlock_cmd, global);
+    auto* unlock_cmd = cli::add_command(
+        *step, global, exit_code, "unlock", "Unlock a step",
+        [unlock_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, unlock_args->task, unlock_args->plan, unlock_args->line,
+                           task)) {
+                return code;
+            }
+            auto* item = find_step(task, unlock_args->step);
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Step not found: " + unlock_args->step);
+                return code;
+            }
+            item->locked = false;
+            item->lock_reason.clear();
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "human", "step.unlock", step_entity(task, *item),
+                         "locked", core::status::kTodo, "unlock step");
+            succeed(ctx, "Unlocked " + item->id + " in " + task.id,
+                    {{"task", task.id}, {"step", item->id}, {"locked", false}},
+                    {"sele step list " + task.id});
+            return 0;
+        });
     unlock_cmd->add_option("task", unlock_args->task, "Task id")->required();
     unlock_cmd->add_option("step", unlock_args->step, "Step id")->required();
     unlock_cmd->add_option("--plan", unlock_args->plan, "Plan id");
     unlock_cmd->add_option("--line", unlock_args->line, "Line id");
-    unlock_cmd->callback([&global, &exit_code, unlock_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, unlock_args->task, unlock_args->plan, unlock_args->line,
-                       task)) {
-            return;
-        }
-        auto* item = find_step(task, unlock_args->step);
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Step not found: " + unlock_args->step);
-            return;
-        }
-        item->locked = false;
-        item->lock_reason.clear();
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "human", "step.unlock", step_entity(task, *item),
-                         "locked", core::status::kTodo, "unlock step");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Unlocked " + item->id + " in " + task.id,
-                {{"task", task.id}, {"step", item->id}, {"locked", false}},
-                {"sele step list " + task.id});
-    });
 
     auto fail_step_args = std::make_shared<SkipArgs>();
-    auto* fail_step_cmd = step->add_subcommand("fail", "Mark a step failed");
-    add_global_opts(fail_step_cmd, global);
+    auto* fail_step_cmd = cli::add_command(
+        *step, global, exit_code, "fail", "Mark a step failed",
+        [fail_step_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, fail_step_args->task, fail_step_args->plan,
+                           fail_step_args->line, task)) {
+                return code;
+            }
+            auto* item = find_step(task, fail_step_args->step);
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Step not found: " + fail_step_args->step);
+                return code;
+            }
+            if (item->locked) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Step " + item->id + " is locked: " + item->lock_reason);
+                return code;
+            }
+            if (!transition_step(ctx, code, *item, core::status::kFailed)) return code;
+            item->status = core::status::kFailed;
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "agent", "step.fail", step_entity(task, *item),
+                         core::status::kInProgress, item->status, fail_step_args->reason);
+            succeed(ctx, "Failed " + item->id + " in " + task.id,
+                    {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                    {"sele step unblock " + task.id + " " + item->id});
+            return 0;
+        });
     fail_step_cmd->add_option("task", fail_step_args->task, "Task id")->required();
     fail_step_cmd->add_option("step", fail_step_args->step, "Step id")->required();
     fail_step_cmd->add_option("--plan", fail_step_args->plan, "Plan id");
     fail_step_cmd->add_option("--line", fail_step_args->line, "Line id");
     fail_step_cmd->add_option("--reason", fail_step_args->reason, "Failure reason")->required();
-    fail_step_cmd->callback([&global, &exit_code, fail_step_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, fail_step_args->task, fail_step_args->plan,
-                       fail_step_args->line, task)) {
-            return;
-        }
-        auto* item = find_step(task, fail_step_args->step);
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Step not found: " + fail_step_args->step);
-            return;
-        }
-        if (item->locked) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Step " + item->id + " is locked: " + item->lock_reason);
-            return;
-        }
-        if (!transition_step(*ctx, exit_code, *item, core::status::kFailed)) return;
-        item->status = core::status::kFailed;
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "agent", "step.fail", step_entity(task, *item),
-                         core::status::kInProgress, item->status, fail_step_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Failed " + item->id + " in " + task.id,
-                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
-                {"sele step unblock " + task.id + " " + item->id});
-    });
 
     auto block_step_args = std::make_shared<SkipArgs>();
-    auto* block_step_cmd = step->add_subcommand("block", "Block a step");
-    add_global_opts(block_step_cmd, global);
+    auto* block_step_cmd = cli::add_command(
+        *step, global, exit_code, "block", "Block a step",
+        [block_step_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, block_step_args->task, block_step_args->plan,
+                           block_step_args->line, task)) {
+                return code;
+            }
+            auto* item = find_step(task, block_step_args->step);
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Step not found: " + block_step_args->step);
+                return code;
+            }
+            if (item->locked) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Step " + item->id + " is locked: " + item->lock_reason);
+                return code;
+            }
+            if (!transition_step(ctx, code, *item, core::status::kBlocked)) return code;
+            item->status = core::status::kBlocked;
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "agent", "step.block", step_entity(task, *item),
+                         core::status::kInProgress, item->status, block_step_args->reason);
+            succeed(ctx, "Blocked " + item->id + " in " + task.id,
+                    {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                    {"sele step unblock " + task.id + " " + item->id});
+            return 0;
+        });
     block_step_cmd->add_option("task", block_step_args->task, "Task id")->required();
     block_step_cmd->add_option("step", block_step_args->step, "Step id")->required();
     block_step_cmd->add_option("--plan", block_step_args->plan, "Plan id");
     block_step_cmd->add_option("--line", block_step_args->line, "Line id");
     block_step_cmd->add_option("--reason", block_step_args->reason, "Block reason")->required();
-    block_step_cmd->callback([&global, &exit_code, block_step_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, block_step_args->task, block_step_args->plan,
-                       block_step_args->line, task)) {
-            return;
-        }
-        auto* item = find_step(task, block_step_args->step);
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Step not found: " + block_step_args->step);
-            return;
-        }
-        if (item->locked) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Step " + item->id + " is locked: " + item->lock_reason);
-            return;
-        }
-        if (!transition_step(*ctx, exit_code, *item, core::status::kBlocked)) return;
-        item->status = core::status::kBlocked;
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "agent", "step.block", step_entity(task, *item),
-                         core::status::kInProgress, item->status, block_step_args->reason);
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Blocked " + item->id + " in " + task.id,
-                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
-                {"sele step unblock " + task.id + " " + item->id});
-    });
 
     auto unblock_step_args = std::make_shared<StepArgs>();
-    auto* unblock_step_cmd = step->add_subcommand("unblock", "Unblock a step");
-    add_global_opts(unblock_step_cmd, global);
+    auto* unblock_step_cmd = cli::add_command(
+        *step, global, exit_code, "unblock", "Unblock a step",
+        [unblock_step_args](Context& ctx) {
+            int code = 0;
+            core::model::Task task;
+            if (!load_task(ctx, code, unblock_step_args->task, unblock_step_args->plan,
+                           unblock_step_args->line, task)) {
+                return code;
+            }
+            auto* item = find_step(task, unblock_step_args->step);
+            if (item == nullptr) {
+                fail(ctx, code, exit_codes::USAGE_ERROR,
+                     "Step not found: " + unblock_step_args->step);
+                return code;
+            }
+            if (!transition_step(ctx, code, *item, core::status::kInProgress)) return code;
+            item->status = core::status::kInProgress;
+            task.current_step = item->id;
+            if (!save_task(ctx, code, task)) return code;
+            append_event(ctx.paths, "human", "step.unblock", step_entity(task, *item),
+                         core::status::kBlocked, item->status, "unblock step");
+            succeed(ctx, "Unblocked " + item->id + " in " + task.id,
+                    {{"task", task.id}, {"step", item->id}, {"status", item->status}},
+                    {"sele step start " + task.id + " " + item->id});
+            return 0;
+        });
     unblock_step_cmd->add_option("task", unblock_step_args->task, "Task id")->required();
     unblock_step_cmd->add_option("step", unblock_step_args->step, "Step id")->required();
     unblock_step_cmd->add_option("--plan", unblock_step_args->plan, "Plan id");
     unblock_step_cmd->add_option("--line", unblock_step_args->line, "Line id");
-    unblock_step_cmd->callback([&global, &exit_code, unblock_step_args]() {
-        const auto ctx = make_context(global);
-        core::model::Task task;
-        if (!load_task(*ctx, exit_code, unblock_step_args->task, unblock_step_args->plan,
-                       unblock_step_args->line, task)) {
-            return;
-        }
-        auto* item = find_step(task, unblock_step_args->step);
-        if (item == nullptr) {
-            fail(*ctx, exit_code, exit_codes::USAGE_ERROR,
-                 "Step not found: " + unblock_step_args->step);
-            return;
-        }
-        if (!transition_step(*ctx, exit_code, *item, core::status::kInProgress)) return;
-        item->status = core::status::kInProgress;
-        task.current_step = item->id;
-        if (!save_task(*ctx, exit_code, task)) return;
-        try {
-            append_event(ctx->paths, "human", "step.unblock", step_entity(task, *item),
-                         core::status::kBlocked, item->status, "unblock step");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Unblocked " + item->id + " in " + task.id,
-                {{"task", task.id}, {"step", item->id}, {"status", item->status}},
-                {"sele step start " + task.id + " " + item->id});
-    });
 
     auto approve_args = std::make_shared<StepArgs>();
     auto* approve_cmd = step->add_subcommand("approve", "Approve a pending step");

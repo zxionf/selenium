@@ -250,8 +250,61 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
     });
 
     auto add_args = std::make_shared<AddArgs>();
-    auto* add_cmd = task->add_subcommand("add", "Add a task to an active line");
-    add_global_opts(add_cmd, global);
+    auto* add_cmd = cli::add_command(
+        *task, global, exit_code, "add", "Add a task to an active line",
+        [add_args](Context& ctx) {
+            int code = 0;
+            core::model::Line line;
+            if (!find_line_by_id(ctx, code, add_args->plan, add_args->line, line)) return code;
+            if (line.status != core::status::kActive) {
+                fail(ctx, code, exit_codes::STATE_CONFLICT,
+                     "Line " + line.id + " is " + line.status + ", expected active");
+                return code;
+            }
+
+            core::model::Task result;
+            result.uid = core::id::new_task_uid();
+            result.plan = line.plan;
+            result.line = line.id;
+            result.title = add_args->title;
+            result.goal = add_args->title;
+            result.status = core::status::kTodo;
+            result.review_policy = add_args->review_policy;
+            result.created_at = core::model::now_utc();
+            result.modules = add_args->modules.empty() ? line.modules : add_args->modules;
+
+            int index = 0;
+            for (const auto& desc : add_args->acceptance) {
+                core::model::Acceptance item;
+                item.id = "A" + std::to_string(++index);
+                item.desc = desc;
+                result.acceptance.push_back(item);
+            }
+            for (const auto& dep : add_args->depends) {
+                const auto ref = parse_task_ref(dep, line.plan, line.id);
+                std::string uid;
+                for (const auto& candidate : core::store::load_tasks(ctx.paths)) {
+                    if (candidate.plan != ref.plan) continue;
+                    if (candidate.line != ref.line) continue;
+                    if (candidate.id != ref.id) continue;
+                    uid = candidate.uid;
+                }
+                if (uid.empty()) {
+                    fail(ctx, code, exit_codes::USAGE_ERROR, "Dependency not found: " + dep);
+                    return code;
+                }
+                result.depends.push_back({{"type", "task"}, {"uid", uid}});
+            }
+
+            result.id = next_task_id(ctx.paths, line.plan, line.id);
+            core::store::save_task(ctx.paths, result);
+            append_event(ctx.paths, add_args->actor, "task.add", task_entity(result), nullptr,
+                         result.status, "create task");
+            succeed(ctx, "Added " + result.id + " to " + line.plan + "." + line.id,
+                    {{"task", result.id}, {"uid", result.uid}, {"status", result.status}},
+                    {"sele task start " + result.id});
+            return 0;
+        });
     add_cmd->add_option("title", add_args->title, "Task title")->required();
     add_cmd->add_option("--line", add_args->line, "Line id (defaults to context)");
     add_cmd->add_option("--plan", add_args->plan, "Plan id");
@@ -265,63 +318,6 @@ void register_task_cmds(CLI::App& app, GlobalOptions& global, int& exit_code) {
         ->check(CLI::IsMember({"strict", "lenient", "mixed"}));
     add_cmd->add_option("--actor", add_args->actor, "Actor recorded in the event log")
         ->default_val("agent");
-    add_cmd->callback([&global, &exit_code, add_args]() {
-        const auto ctx = make_context(global);
-        core::model::Line line;
-        if (!find_line_by_id(*ctx, exit_code, add_args->plan, add_args->line, line)) return;
-        if (line.status != core::status::kActive) {
-            fail(*ctx, exit_code, exit_codes::STATE_CONFLICT,
-                 "Line " + line.id + " is " + line.status + ", expected active");
-            return;
-        }
-
-        core::model::Task result;
-        result.uid = core::id::new_task_uid();
-        result.plan = line.plan;
-        result.line = line.id;
-        result.title = add_args->title;
-        result.goal = add_args->title;
-        result.status = core::status::kTodo;
-        result.review_policy = add_args->review_policy;
-        result.created_at = core::model::now_utc();
-        result.modules = add_args->modules.empty() ? line.modules : add_args->modules;
-
-        int index = 0;
-        for (const auto& desc : add_args->acceptance) {
-            core::model::Acceptance item;
-            item.id = "A" + std::to_string(++index);
-            item.desc = desc;
-            result.acceptance.push_back(item);
-        }
-        for (const auto& dep : add_args->depends) {
-            const auto ref = parse_task_ref(dep, line.plan, line.id);
-            std::string uid;
-            for (const auto& candidate : core::store::load_tasks(ctx->paths)) {
-                if (candidate.plan != ref.plan) continue;
-                if (candidate.line != ref.line) continue;
-                if (candidate.id != ref.id) continue;
-                uid = candidate.uid;
-            }
-            if (uid.empty()) {
-                fail(*ctx, exit_code, exit_codes::USAGE_ERROR, "Dependency not found: " + dep);
-                return;
-            }
-            result.depends.push_back({{"type", "task"}, {"uid", uid}});
-        }
-
-        try {
-            result.id = next_task_id(ctx->paths, line.plan, line.id);
-            core::store::save_task(ctx->paths, result);
-            append_event(ctx->paths, add_args->actor, "task.add", task_entity(result), nullptr,
-                         result.status, "create task");
-        } catch (const std::exception& error) {
-            fail(*ctx, exit_code, exit_codes::ENV_ERROR, error.what());
-            return;
-        }
-        succeed(*ctx, "Added " + result.id + " to " + line.plan + "." + line.id,
-                {{"task", result.id}, {"uid", result.uid}, {"status", result.status}},
-                {"sele task start " + result.id});
-    });
 
     auto insert_args = std::make_shared<InsertArgs>();
     auto* insert_cmd = task->add_subcommand("insert", "Insert a task relative to another task");
